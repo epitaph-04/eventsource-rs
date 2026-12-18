@@ -1,0 +1,18 @@
+[package]
+name = "eventsource-mongostore"
+version = "0.1.0"
+edition = "2024"
+
+[lib]
+
+[dependencies]
+eventsource-core.workspace = true
+mongodb = {version = "3.11.0", features = ["bson-3"]}
+bson = { version = "3.1.0", features = ["chrono-0_4", "serde_with-3"] }
+serde = { version = "1.0.230", features = ["derive"] }
+serde_with = { version = "3.25.0" }
+anyhow = "1.0.105"
+chrono = "0.4.46"
+futures-util = "0.3.34"
+tracing = "0.1"
+

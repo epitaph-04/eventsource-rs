@@ -1,0 +1,17 @@
+[package]
+name = "rxconnect-order"
+version.workspace = true
+edition.workspace = true
+publish = false
+
+[dependencies]
+eventsource-core.workspace = true
+eventsource-mongostore.workspace = true
+chrono = { version = "0.4.46", features = ["serde"] }
+serde = { version = "1.0.230", features = ["derive"] }
+thiserror = "2"
+anyhow = "1.0.105"
+tokio = {version = "1.54.2", features = ["rt-multi-thread", "parking_lot", "macros"]}
+axum = "0.8.9"
+serde_json = "1.0.157"
+tracing-subscriber = { version = "0.3.24", features = ["env-filter"] }

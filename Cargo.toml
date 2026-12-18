@@ -1,0 +1,11 @@
+[workspace]
+resolver = "2"
+members = ["crates/core", "crates/mongostore", "examples/rxconnect-order"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+
+[workspace.dependencies]
+eventsource-core = { path = "crates/core" }
+eventsource-mongostore = { path = "crates/mongostore" }

@@ -1,0 +1,43 @@
+### Order creation
+POST http://localhost:3000/api/orders
+Content-Type: application/json
+
+{
+  "orderNumber": "ord-56436545220",
+  "supplierId": "novatek",
+  "supplierType": "Pharmaceutical",
+  "customerId": "mokles",
+  "createdBy": "abul",
+  "items": [
+    {
+      "productId": "PAR-72",
+      "packetQuantity": 5,
+      "price": 50.5
+    },
+    {
+      "productId": "FR-34",
+      "packetQuantity": 5,
+      "price": 10.0
+    }
+  ]
+}
+
+###
+GET http://localhost:3000/api/orders/ord-56436545217
+
+###
+POST localhost:3000/api/orders/ord-56436545219/payments/request
+Content-Type: application/json
+
+{
+  "amount":100,
+  "requestedBy": "kalam"
+}
+
+###
+POST localhost:3000/api/orders/ord-56436545220/payments/confirm
+Content-Type: application/json
+
+{
+  "amount": 300
+}
