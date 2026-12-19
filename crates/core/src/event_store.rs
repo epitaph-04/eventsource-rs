@@ -1,8 +1,11 @@
+use std::sync::Arc;
 use crate::error::Error;
 use crate::event::{Event, StoredEvent};
 use anyhow::Result;
+use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
 use serde::de::DeserializeOwned;
+use crate::{AggregateProjection, Projection};
 
 #[derive(Serialize, Deserialize, Debug, Copy, Clone, PartialEq, Eq)]
 pub enum ExpectedVersion {
@@ -23,32 +26,32 @@ impl ExpectedVersion {
     }
 }
 
-pub trait EventStore {
-    async fn read_stream<T> (
+#[async_trait]
+pub trait EventStore : Send + Sync {
+    async fn read_stream<T: Send + Sync + Serialize + DeserializeOwned> (
         &self,
-        stream_id: impl AsRef<str>,
+        stream_id: &str,
         after_version: i64,
         limit: i64,
-    ) -> Result<Vec<StoredEvent<T>>, Error>
-    where T: Send + Sync + Serialize + DeserializeOwned;
+    ) -> Result<Vec<StoredEvent<T>>, Error>;
 
-    async fn read_all<T>(
+    async fn read_all<T: Send + Sync + Serialize + DeserializeOwned>(
         &self,
         after_version: i64,
         limit: i64,
-    ) -> Result<Vec<StoredEvent<T>>, Error>
-    where T: Send + Sync + Serialize + DeserializeOwned;
+    ) -> Result<Vec<StoredEvent<T>>, Error>;
 
     async fn head_position(&self) -> Result<i64, Error>;
 
-    async fn stream_version(&self, stream_id: impl AsRef<str>) -> Result<i64, Error>;
+    async fn stream_version(&self, stream_id: &str) -> Result<i64, Error>;
 
-    async fn append_stream<T>(
+    async fn append_stream<T: Send + Sync + Serialize>(
         &self,
-        stream_id: impl AsRef<str>,
-        category: impl AsRef<str>,
+        stream_id: &str,
+        category: &str,
         expected: ExpectedVersion,
         events: Vec<Event<T>>,
-    ) -> Result<(), Error>
-    where T: Send + Sync + Serialize;
+    ) -> Result<(), Error>;
+
+    fn projections(&self) -> &[Arc<dyn Projection<Model = (), Event = ()> + Send + Sync>];
 }

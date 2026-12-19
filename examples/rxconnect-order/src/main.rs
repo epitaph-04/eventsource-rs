@@ -1,6 +1,7 @@
 mod error;
 mod order;
 mod order_aggregate;
+mod order_projections;
 
 extern crate core;
 
@@ -17,6 +18,7 @@ use eventsource_mongostore::{MongoStore, MongoStoreBuilder};
 use serde::Deserialize;
 use serde_json::json;
 use std::sync::Arc;
+use crate::order_projections::OrderSummaryProjection;
 
 #[derive(Clone)]
 pub struct AppState {
@@ -163,6 +165,7 @@ async fn main() -> Result<()> {
     let store = MongoStoreBuilder::new("mongodb://eventstore_app:skjasfjsagfjags@localhost:27017/eventstore?authSource=eventstore&replicaSet=rs0")
         .with_prefix("rxconnect_")
         .with_database("eventstore")
+        .with_projection::<Order, _>(OrderSummaryProjection)
         .build()
         .await?;
 

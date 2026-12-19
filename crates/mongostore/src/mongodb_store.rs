@@ -1,37 +1,18 @@
+use crate::mongodb_store_config::MongoStoreConfig;
 use anyhow::Result;
-use bson::{Document, doc, serde_helpers::datetime::FromChrono04DateTime};
+use async_trait::async_trait;
+use bson::{doc, serde_helpers::datetime::FromChrono04DateTime};
 use chrono::{DateTime, Utc};
 use eventsource_core::{Error, Event, EventStore, ExpectedVersion, Projection, StoredEvent};
+use futures::TryStreamExt;
 use mongodb::options::{
-    DatabaseOptions, IndexOptions, ReadConcern, ReadPreference, ReturnDocument, SelectionCriteria,
-    WriteConcern,
+    ReadConcern, ReturnDocument, WriteConcern,
 };
-use mongodb::{Client, ClientSession, Database, IndexModel};
-use serde::{Deserialize, Serialize};
-use std::sync::Arc;
-use futures_util::TryStreamExt;
+use mongodb::{ClientSession, Database};
 use serde::de::DeserializeOwned;
+use serde::{Deserialize, Serialize};
 use serde_with::serde_as;
-
-#[derive(Clone, Serialize, Deserialize)]
-struct MongoStoreConfig {
-    pub(crate) events: String,
-    pub(crate) streams: String,
-    pub(crate) counters: String,
-    pub(crate) projections: String,
-}
-
-impl MongoStoreConfig {
-    pub fn new(prefix: String) -> Self {
-        let n = |name| format!("{prefix}{name}");
-        Self {
-            events: n("events"),
-            streams: n("streams"),
-            counters: n("counters"),
-            projections: n("projections"),
-        }
-    }
-}
+use std::sync::Arc;
 
 #[derive(Clone, Serialize, Deserialize)]
 pub struct Counter {
@@ -55,20 +36,19 @@ pub struct Streams {
 }
 
 pub struct MongoStore {
-    db: Database,
-    projections: Vec<Arc<dyn Projection<Event = ()> + Send + Sync>>,
-    config: MongoStoreConfig,
+    pub(crate) db: Database,
+    pub(crate) projections: Vec<Arc<dyn Projection<Event = (), Model=()> + Send + Sync>>,
+    pub(crate) config: MongoStoreConfig,
 }
 
+#[async_trait]
 impl EventStore for MongoStore {
-    async fn read_stream<T>(
+    async fn read_stream<T: Send + Sync + Serialize + DeserializeOwned>(
         &self,
-        stream_id: impl AsRef<str>,
+        stream_id: &str,
         after_version: i64,
         limit: i64,
-    ) -> Result<Vec<StoredEvent<T>>, Error>
-    where T: Send + Sync + Serialize + DeserializeOwned {
-        let stream_id = stream_id.as_ref();
+    ) -> Result<Vec<StoredEvent<T>>, Error> {
         if stream_id.is_empty() {
             return Err(Error::Invalid("stream id is empty".into()));
         }
@@ -90,12 +70,11 @@ impl EventStore for MongoStore {
         Ok(events)
     }
 
-    async fn read_all<T>(
+    async fn read_all<T: Send + Sync + Serialize + DeserializeOwned>(
         &self,
         after_version: i64,
         limit: i64,
-    ) -> Result<Vec<StoredEvent<T>>, Error>
-    where T: Send + Sync + Serialize + DeserializeOwned {
+    ) -> Result<Vec<StoredEvent<T>>, Error> {
         let events = self
             .db
             .collection::<StoredEvent<T>>(&self.config.events)
@@ -129,8 +108,7 @@ impl EventStore for MongoStore {
         }
     }
 
-    async fn stream_version(&self, stream_id: impl AsRef<str>) -> Result<i64, Error> {
-        let stream_id = stream_id.as_ref();
+    async fn stream_version(&self, stream_id: &str) -> Result<i64, Error> {
         if stream_id.is_empty() {
             return Err(Error::Invalid("stream id is empty".into()));
         }
@@ -148,15 +126,13 @@ impl EventStore for MongoStore {
         }
     }
 
-    async fn append_stream<T>(
+    async fn append_stream<T: Send + Sync + Serialize>(
         &self,
-        stream_id: impl AsRef<str>,
-        category: impl AsRef<str>,
+        stream_id: &str,
+        category: &str,
         expected: ExpectedVersion,
         events: Vec<Event<T>>,
-    ) -> Result<(), Error>
-    where T: Send + Sync + Serialize {
-        let stream_id = stream_id.as_ref();
+    ) -> Result<(), Error> {
         if stream_id.is_empty() {
             return Err(Error::Invalid("stream id is empty".into()));
         }
@@ -197,19 +173,21 @@ impl EventStore for MongoStore {
             },
         }
     }
+
+    fn projections(&self) -> &[Arc<dyn Projection<Event=(), Model=()> + Send + Sync>] {
+        &self.projections
+    }
 }
 
 impl MongoStore {
-    async fn append<T>(
+    async fn append<T: Send + Sync + Serialize>(
         &self,
         session: &mut ClientSession,
         stream_id: &str,
         category: &str,
         expected: ExpectedVersion,
         events: Vec<Event<T>>,
-    ) -> Result<(), Error>
-    where T: Send + Sync + Serialize
-    {
+    ) -> Result<(), Error> {
         let event_count = events.len() as i64;
 
         let counter = self
@@ -290,90 +268,3 @@ impl MongoStore {
     }
 }
 
-pub struct MongoStoreBuilder {
-    url: String,
-    database: String,
-    prefix: String,
-    projections: Vec<Arc<dyn Projection<Event = ()> + Send + Sync>>,
-}
-
-impl MongoStoreBuilder {
-    pub fn new(url: impl Into<String>) -> Self {
-        Self {
-            url: url.into(),
-            prefix: String::from(""),
-            database: String::from("eventstore"),
-            projections: Vec::new(),
-        }
-    }
-
-    pub fn with_prefix(mut self, prefix: impl Into<String>) -> Self {
-        self.prefix = prefix.into();
-        self
-    }
-
-    pub fn with_database(mut self, database: impl Into<String>) -> Self {
-        self.database = database.into();
-        self
-    }
-
-    pub fn with_projection(
-        mut self,
-        projection: Arc<dyn Projection<Event = ()> + Send + Sync>,
-    ) -> Self {
-        self.projections.push(projection);
-        self
-    }
-
-    pub async fn build(&self) -> Result<MongoStore> {
-        let store_config = MongoStoreConfig::new(self.prefix.clone());
-
-        let options = DatabaseOptions::builder()
-            .read_concern(ReadConcern::majority())
-            .write_concern(WriteConcern::majority())
-            .selection_criteria(SelectionCriteria::ReadPreference(ReadPreference::Primary))
-            .build();
-
-        let db = Client::with_uri_str(self.url.clone())
-            .await?
-            .database_with_options(&self.database, options);
-
-        db.create_collection(&store_config.events).await?;
-        db.create_collection(&store_config.projections).await?;
-        db.create_collection(&store_config.streams).await?;
-        db.create_collection(&store_config.counters).await?;
-
-        let events = db.collection::<Document>(&store_config.events);
-        for keys in [
-            doc! { "stream_id": 1, "stream_version": 1 },
-            doc! { "event_id": 1 },
-        ] {
-            events
-                .create_index(
-                    IndexModel::builder()
-                        .keys(keys)
-                        .options(IndexOptions::builder().unique(true).build())
-                        .build(),
-                )
-                .await?;
-        }
-        let counter = db.collection::<Counter>(&store_config.counters);
-        counter
-            .update_one(
-                doc! { "_id": "events"},
-                doc! { "$setOnInsert": { "seq": 0_i64, "fence": 0_i64 } },
-            )
-            .upsert(true)
-            .await?;
-
-        for projection in &self.projections {
-            db.create_collection(projection.name()).await?;
-        }
-
-        Ok(MongoStore {
-            db,
-            projections: self.projections.clone(),
-            config: store_config,
-        })
-    }
-}

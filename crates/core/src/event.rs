@@ -8,10 +8,7 @@ pub struct EventMetadata {
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone)]
-pub struct Event<T>
-where
-    T: Send + Sync + Serialize,
-{
+pub struct Event<T: Send + Sync + Serialize> {
     pub event_id: String,
     pub event: T,
     pub category: String,
@@ -20,10 +17,7 @@ where
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone)]
-pub struct StoredEvent<T>
-where
-    T: Send + Sync + Serialize,
-{
+pub struct StoredEvent<T: Send + Sync + Serialize> {
     #[serde(rename = "_id")]
     pub global_sequence: i64,
     pub event_id: String,

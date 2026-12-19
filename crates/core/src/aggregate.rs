@@ -11,10 +11,7 @@ pub trait Aggregate {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct EventAggregate<A>
-where
-    A: Aggregate + Default + Clone,
-{
+pub struct EventAggregate<A: Aggregate + Default + Clone> {
     id: String,
     version: i64,
     #[serde(skip)]
@@ -22,9 +19,8 @@ where
     aggregate_model: A,
 }
 
-impl<A> EventAggregate<A>
+impl<A: Aggregate + Default + Clone> EventAggregate<A>
 where
-    A: Aggregate + Default + Clone,
     A::Event: Send + Sync + Clone,
 {
     pub fn new(id: impl Into<String>, aggregate_model: A) -> Self {
@@ -36,33 +32,21 @@ where
         }
     }
 
-    pub fn id(&self) -> &str {
-        &self.id
-    }
+    pub fn id(&self) -> &str { &self.id }
 
-    pub fn version(&self) -> i64 {
-        self.version
-    }
+    pub fn version(&self) -> i64 { self.version }
 
-    pub fn uncommitted_events(&self) -> &[A::Event] {
-        &self.uncommitted_events
-    }
+    pub fn uncommitted_events(&self) -> &[A::Event] { &self.uncommitted_events }
 
-    pub fn clear_uncommitted_events(&mut self) {
-        self.uncommitted_events.clear();
-    }
+    pub fn clear_uncommitted_events(&mut self) { self.uncommitted_events.clear() }
 
-    pub fn category(&self) -> &str { &self.aggregate_model.category() }
+    pub fn category(&self) -> &str { self.aggregate_model.category() }
 
-    pub fn event_type(&self) -> &str { &self.aggregate_model.event_type() }
+    pub fn event_type(&self) -> &str { self.aggregate_model.event_type() }
 
-    pub fn aggregate_model(&self) -> &A {
-        &self.aggregate_model
-    }
+    pub fn aggregate_model(&self) -> &A { &self.aggregate_model }
 
-    pub fn aggregate_model_mut(&mut self) -> &mut A {
-        &mut self.aggregate_model
-    }
+    pub fn aggregate_model_mut(&mut self) -> &mut A { &mut self.aggregate_model }
 
     pub fn apply(&mut self, event: &A::Event) -> Result<(), A::Error> {
         self.aggregate_model.apply(event)?;
