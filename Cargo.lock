@@ -548,6 +548,7 @@ dependencies = [
  "async-trait",
  "chrono",
  "serde",
+ "serde_json",
  "thiserror",
  "tracing",
  "uuid",
@@ -565,6 +566,7 @@ dependencies = [
  "futures",
  "mongodb",
  "serde",
+ "serde_json",
  "serde_with",
  "tracing",
 ]

@@ -2,16 +2,17 @@ use crate::MongoStore;
 use crate::mongodb_store::Counter;
 use crate::mongodb_store_config::MongoStoreConfig;
 use bson::{Document, doc};
-use eventsource_core::{Aggregate, AggregateProjection, Projection};
+use eventsource_core::{Aggregate, AggregateProjection, Projection, ProjectionRegistry};
 use mongodb::options::{DatabaseOptions, IndexOptions, ReadConcern, ReadPreference, SelectionCriteria, WriteConcern};
 use mongodb::{Client, IndexModel};
 use std::sync::Arc;
+use serde::de::DeserializeOwned;
 
 pub struct MongoStoreBuilder {
     url: String,
     database: String,
     prefix: String,
-    projections: Vec<Arc<dyn Projection<Event = (), Model=()> + Send + Sync>>,
+    projection_registry: ProjectionRegistry,
 }
 
 impl MongoStoreBuilder {
@@ -20,7 +21,7 @@ impl MongoStoreBuilder {
             url: url.into(),
             prefix: String::from(""),
             database: String::from("eventstore"),
-            projections: Vec::new(),
+            projection_registry: ProjectionRegistry::default(),
         }
     }
 
@@ -34,10 +35,11 @@ impl MongoStoreBuilder {
         self
     }
 
-    pub fn with_projection<A: Aggregate, P: AggregateProjection<A>>(
+    pub fn with_projection(
         mut self,
-        projection: P
+        projection: impl Projection + DeserializeOwned + 'static,
     ) -> Self {
+        self.projection_registry.add_projection(projection);
         self
     }
 
@@ -82,13 +84,13 @@ impl MongoStoreBuilder {
             .upsert(true)
             .await?;
 
-        for projection in &self.projections {
+        for projection in self.projection_registry.projections() {
             db.create_collection(projection.name()).await?;
         }
 
         Ok(MongoStore {
             db,
-            projections: self.projections.clone(),
+            projection_registry: self.projection_registry.clone(),
             config: store_config,
         })
     }

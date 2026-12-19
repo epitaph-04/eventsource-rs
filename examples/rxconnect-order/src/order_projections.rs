@@ -22,7 +22,7 @@ impl Projection for OrderSummaryProjection {
     type Model = OrderSummary;
     type Event = OrderEvent;
 
-    fn name(&self) -> &str { "orderSummaryProjection" }
+    fn name(&self) -> &str { "orderSummary" }
 
     fn projection_type(&self) -> ProjectionType { ProjectionType::Inline }
 

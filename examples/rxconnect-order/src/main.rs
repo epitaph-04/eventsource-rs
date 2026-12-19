@@ -165,7 +165,7 @@ async fn main() -> Result<()> {
     let store = MongoStoreBuilder::new("mongodb://eventstore_app:skjasfjsagfjags@localhost:27017/eventstore?authSource=eventstore&replicaSet=rs0")
         .with_prefix("rxconnect_")
         .with_database("eventstore")
-        .with_projection::<Order, _>(OrderSummaryProjection)
+        .with_projection(OrderSummaryProjection)
         .build()
         .await?;
 

@@ -3,16 +3,15 @@ use anyhow::Result;
 use async_trait::async_trait;
 use bson::{doc, serde_helpers::datetime::FromChrono04DateTime};
 use chrono::{DateTime, Utc};
-use eventsource_core::{Error, Event, EventStore, ExpectedVersion, Projection, StoredEvent};
+use eventsource_core::{Error, Event, EventStore, ExpectedVersion, ProjectionRegistry, StoredEvent};
 use futures::TryStreamExt;
 use mongodb::options::{
     ReadConcern, ReturnDocument, WriteConcern,
 };
 use mongodb::{ClientSession, Database};
-use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_with::serde_as;
-use std::sync::Arc;
+use serde_json::Value;
 
 #[derive(Clone, Serialize, Deserialize)]
 pub struct Counter {
@@ -35,34 +34,42 @@ pub struct Streams {
     pub version: i64,
 }
 
+#[serde_as]
+#[derive(Clone, Serialize, Deserialize)]
+pub struct ProjectionState {
+    #[serde(rename = "_id")]
+    pub id: String,
+    pub data: Value
+}
+
 pub struct MongoStore {
     pub(crate) db: Database,
-    pub(crate) projections: Vec<Arc<dyn Projection<Event = (), Model=()> + Send + Sync>>,
+    pub(crate) projection_registry: ProjectionRegistry,
     pub(crate) config: MongoStoreConfig,
 }
 
 #[async_trait]
 impl EventStore for MongoStore {
-    async fn read_stream<T: Send + Sync + Serialize + DeserializeOwned>(
+    async fn read_stream(
         &self,
         stream_id: &str,
         after_version: i64,
         limit: i64,
-    ) -> Result<Vec<StoredEvent<T>>, Error> {
+    ) -> Result<Vec<StoredEvent>, Error> {
         if stream_id.is_empty() {
             return Err(Error::Invalid("stream id is empty".into()));
         }
 
         let events = self
             .db
-            .collection::<StoredEvent<T>>(&self.config.events)
+            .collection::<StoredEvent>(&self.config.events)
             .find(doc! { "stream_id": stream_id, "stream_version": { "$gt": after_version } })
             .sort(doc! { "stream_version": 1 })
             .limit(limit)
             .await
             .map_err(|e| Error::PersistenceStorageError(e.to_string()))?;
 
-        let events: Vec<StoredEvent<T>> = events
+        let events: Vec<StoredEvent> = events
             .try_collect()
             .await
             .map_err(|e| Error::PersistenceStorageError(e.to_string()))?;
@@ -70,21 +77,21 @@ impl EventStore for MongoStore {
         Ok(events)
     }
 
-    async fn read_all<T: Send + Sync + Serialize + DeserializeOwned>(
+    async fn read_all(
         &self,
         after_version: i64,
         limit: i64,
-    ) -> Result<Vec<StoredEvent<T>>, Error> {
+    ) -> Result<Vec<StoredEvent>, Error> {
         let events = self
             .db
-            .collection::<StoredEvent<T>>(&self.config.events)
+            .collection::<StoredEvent>(&self.config.events)
             .find(doc! { "_id": { "$gt": after_version } })
             .sort(doc! { "_id": 1 })
             .limit(limit)
             .await
             .map_err(|e| Error::PersistenceStorageError(e.to_string()))?;
 
-        let events: Vec<StoredEvent<T>> = events
+        let events: Vec<StoredEvent> = events
             .try_collect()
             .await
             .map_err(|e| Error::PersistenceStorageError(e.to_string()))?;
@@ -126,12 +133,12 @@ impl EventStore for MongoStore {
         }
     }
 
-    async fn append_stream<T: Send + Sync + Serialize>(
+    async fn append_stream(
         &self,
         stream_id: &str,
         category: &str,
         expected: ExpectedVersion,
-        events: Vec<Event<T>>,
+        events: Vec<Event>,
     ) -> Result<(), Error> {
         if stream_id.is_empty() {
             return Err(Error::Invalid("stream id is empty".into()));
@@ -173,20 +180,16 @@ impl EventStore for MongoStore {
             },
         }
     }
-
-    fn projections(&self) -> &[Arc<dyn Projection<Event=(), Model=()> + Send + Sync>] {
-        &self.projections
-    }
 }
 
 impl MongoStore {
-    async fn append<T: Send + Sync + Serialize>(
+    async fn append(
         &self,
         session: &mut ClientSession,
         stream_id: &str,
         category: &str,
         expected: ExpectedVersion,
-        events: Vec<Event<T>>,
+        events: Vec<Event>,
     ) -> Result<(), Error> {
         let event_count = events.len() as i64;
 
@@ -200,7 +203,10 @@ impl MongoStore {
             .return_document(ReturnDocument::After)
             .session(&mut *session)
             .await
-            .map_err(|e| Error::SessionError(e.to_string()))?
+            .map_err(|e| {
+                tracing::error!("error with persistence store: {:?}", e);
+                Error::PersistenceStorageError(e.to_string())
+            })?
             .ok_or_else(|| Error::NotFound("counter not found".to_string()))?;
 
         let streams = self.db.collection::<Streams>(&self.config.streams);
@@ -238,7 +244,10 @@ impl MongoStore {
             .session(&mut *session)
             .upsert(expected == ExpectedVersion::NoStream)
             .await
-            .map_err(|e| Error::PersistenceStorageError(e.to_string()))?;
+            .map_err(|e| {
+                tracing::error!("error with persistence store: {:?}", e);
+                Error::PersistenceStorageError(e.to_string())
+            })?;
 
         let first_event_counter = counter.seq - event_count + 1;
         let stored_events = events
@@ -255,14 +264,71 @@ impl MongoStore {
                 metadata: e.metadata,
                 recorded_at: Utc::now(),
             })
-            .collect::<Vec<StoredEvent<T>>>();
+            .collect::<Vec<StoredEvent>>();
 
         self.db
-            .collection::<StoredEvent<T>>(&self.config.events)
-            .insert_many(stored_events)
+            .collection::<StoredEvent>(&self.config.events)
+            .insert_many(stored_events.clone())
             .session(&mut *session)
             .await
-            .map_err(|e| Error::PersistenceStorageError(e.to_string()))?;
+            .map_err(|e| {
+                tracing::error!("error with persistence store: {:?}", e);
+                Error::PersistenceStorageError(e.to_string())
+            })?;
+
+        self.apply_inline_projection(session, stream_id, stored_events).await?;
+
+        Ok(())
+    }
+
+    async fn apply_inline_projection(
+        &self,
+        session: &mut ClientSession,
+        stream_id: &str,
+        events: Vec<StoredEvent>
+    ) -> Result<(), Error> {
+
+        for projection in self.projection_registry.inline_projections() {
+            let collection = self.db.collection::<ProjectionState>(projection.name());
+
+            let model = collection
+                .find_one(doc! { "_id": stream_id })
+                .session(&mut *session)
+                .await
+                .map_err(|e| {
+                    tracing::error!("error with persistence store: {:?}", e);
+                    Error::PersistenceStorageError(e.to_string())
+                })?;
+
+            let mut model = match model {
+                Some(model) => model.data,
+                None => Value::Null,
+            };
+
+            for event in events.clone() {
+                let _ = projection.apply(&mut model, &event)
+                    .map_err(|e| {
+                        tracing::error!("error with persistence store: {:?}", e);
+                        Error::PersistenceStorageError(e.to_string())
+                    })?;
+            }
+
+            collection
+                .replace_one(
+                    doc! { "_id": stream_id },
+                    ProjectionState {
+                        id: stream_id.to_string(),
+                        data: model
+                    }
+                )
+                .upsert(true)
+                .session(&mut *session)
+                .await
+                .map_err(|e| {
+                    tracing::error!("error with persistence store: {:?}", e);
+                    Error::PersistenceStorageError(e.to_string())
+                })?;
+        }
 
         Ok(())
     }
