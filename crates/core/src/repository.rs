@@ -1,12 +1,12 @@
+use crate::Error::InternalError;
 use crate::error::Error;
+use crate::event::Event;
 use crate::{Aggregate, EventAggregate, EventMetadata, EventStore, ExpectedVersion};
 use anyhow::Result;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use std::marker::PhantomData;
 use uuid::Uuid;
-use crate::Error::InternalError;
-use crate::event::Event;
 
 pub struct Repository<A, S>
 where
@@ -31,10 +31,7 @@ where
     }
 
     pub async fn load(&self, id: &str) -> Result<Option<EventAggregate<A>>, Error> {
-        let events = self
-            .event_store
-            .read_stream(id, 0, i64::MAX)
-            .await?;
+        let events = self.event_store.read_stream(id, 0, i64::MAX).await?;
 
         if events.is_empty() {
             return Ok(None);
@@ -47,19 +44,23 @@ where
             aggregate
                 .apply(&event)
                 .map_err(|_| InternalError("failed to apply".to_string()))?;
-        };
+        }
         aggregate.clear_uncommitted_events();
 
         Ok(Some(aggregate))
     }
 
-    pub async fn save(&self, agg: &mut EventAggregate<A>, version: ExpectedVersion) -> Result<(), Error> {
+    pub async fn save(
+        &self,
+        agg: &mut EventAggregate<A>,
+        version: ExpectedVersion,
+    ) -> Result<(), Error> {
         let events = agg
             .uncommitted_events()
             .iter()
             .map(|e| {
-                let event = serde_json::to_value(e)
-                    .map_err(|err| InternalError(err.to_string()))?;
+                let event =
+                    serde_json::to_value(e).map_err(|err| InternalError(err.to_string()))?;
 
                 Ok(Event {
                     event_id: Uuid::new_v4().to_string(),
@@ -69,7 +70,7 @@ where
                     metadata: EventMetadata {
                         causation_id: "".to_string(),
                         correlation_id: "".to_string(),
-                    }
+                    },
                 })
             })
             .collect::<Result<Vec<Event>>>()

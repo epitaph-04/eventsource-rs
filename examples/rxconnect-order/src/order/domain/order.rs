@@ -134,6 +134,7 @@ pub struct Order {
 }
 
 #[derive(Clone, Serialize, Deserialize, Debug)]
+#[serde(tag = "type", content = "data")]
 pub enum OrderEvent {
     OrderPlaced {
         order_number: String,

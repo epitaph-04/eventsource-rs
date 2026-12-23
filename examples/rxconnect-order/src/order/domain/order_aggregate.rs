@@ -1,5 +1,5 @@
 use crate::error::OrderError;
-use crate::order::{
+use crate::order::domain::order::{
     ChangeRequest, ChangeRequestStatus, DeliveryStatus, Order, OrderDelivery, OrderEvent,
     OrderItem, OrderStatus, PaymentRecord, PaymentStatus, SupplierType,
 };
@@ -169,9 +169,13 @@ impl Aggregate for Order {
         Ok(())
     }
 
-    fn event_type(&self) -> &str { "orderEvent" }
+    fn event_type(&self) -> &str {
+        "orderEvent"
+    }
 
-    fn category(&self) -> &str { "order" }
+    fn category(&self) -> &str {
+        "order"
+    }
 }
 
 pub trait OrderBehavior {
@@ -182,7 +186,9 @@ pub trait OrderBehavior {
         customer_id: impl Into<String>,
         created_by: impl Into<String>,
         items: Vec<OrderItem>,
-    ) -> Result<Self, Error> where Self: Sized;
+    ) -> Result<Self, Error>
+    where
+        Self: Sized;
 
     fn change_request(
         &mut self,
@@ -234,10 +240,7 @@ impl OrderBehavior for OrderAggregate {
         items: Vec<OrderItem>,
     ) -> Result<Self, Error> {
         let order_number = order_number.into();
-        let mut order_aggregate = OrderAggregate::new(
-            order_number.clone(),
-            Order::default()
-        );
+        let mut order_aggregate = OrderAggregate::new(order_number.clone(), Order::default());
 
         order_aggregate
             .apply(&OrderEvent::OrderPlaced {
@@ -345,8 +348,8 @@ impl OrderBehavior for OrderAggregate {
         if model.due_amount < amount {
             return Err(OrderError::RequestExceedsDueAmount {
                 due_amount: model.due_amount,
-                request_amount: amount
-            })
+                request_amount: amount,
+            });
         }
         self.apply(&OrderEvent::PaymentRequested {
             amount,
@@ -369,8 +372,8 @@ impl OrderBehavior for OrderAggregate {
         if model.due_amount < amount {
             return Err(OrderError::ReceiveExceedsDueAmount {
                 due_amount: model.due_amount,
-                request_amount: amount
-            })
+                request_amount: amount,
+            });
         }
 
         self.apply(&OrderEvent::PaymentReceived {

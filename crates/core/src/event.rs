@@ -8,7 +8,6 @@ pub struct EventMetadata {
     pub causation_id: String,
 }
 
-
 #[derive(Serialize, Deserialize, Debug, Clone)]
 pub struct Event {
     pub event_id: String,

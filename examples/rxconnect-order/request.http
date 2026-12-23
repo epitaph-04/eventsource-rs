@@ -3,7 +3,7 @@ POST http://localhost:3000/api/orders
 Content-Type: application/json
 
 {
-  "orderNumber": "ord-56436545218",
+  "orderNumber": "ord-56436545215",
   "supplierId": "novatek",
   "supplierType": "Pharmaceutical",
   "customerId": "mokles",
@@ -26,18 +26,18 @@ Content-Type: application/json
 GET http://localhost:3000/api/orders/ord-56436545219
 
 ###
-POST localhost:3000/api/orders/ord-56436545220/payments/request
+POST localhost:3000/api/orders/ord-56436545215/payments/request
 Content-Type: application/json
 
 {
-  "amount": 302.5,
+  "amount": 10,
   "requestedBy": "kalam"
 }
 
 ###
-POST localhost:3000/api/orders/ord-56436545220/payments/confirm
+POST localhost:3000/api/orders/ord-56436545215/payments/confirm
 Content-Type: application/json
 
 {
-  "amount": 302.5
+  "amount": 10.0
 }

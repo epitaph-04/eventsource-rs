@@ -1,16 +1,18 @@
 mod aggregate;
+mod daemon;
 mod error;
 mod event;
 mod event_store;
 mod projection;
 mod repository;
-mod projection_runner;
-mod projection_registry;
 
 pub use aggregate::{Aggregate, EventAggregate};
+pub use daemon::{
+    DaemonHandles, ProjectionRunnerContext, ProjectionRunnerState, ProjectionRunnerStatus,
+    ProjectionsDaemon,
+};
 pub use error::Error;
-pub use event::{EventMetadata, Event, StoredEvent};
-pub use event_store::{EventStore, ExpectedVersion};
-pub use projection::{Projection, ErasedProjection, ProjectionType, AggregateProjection};
+pub use event::{Event, EventMetadata, StoredEvent};
+pub use event_store::{EventStore, ExpectedVersion, ReadOptions};
+pub use projection::{ErasedProjection, Projection, ProjectionType};
 pub use repository::Repository;
-pub use projection_registry::ProjectionRegistry;

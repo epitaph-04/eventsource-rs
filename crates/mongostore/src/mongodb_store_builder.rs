@@ -2,17 +2,19 @@ use crate::MongoStore;
 use crate::mongodb_store::Counter;
 use crate::mongodb_store_config::MongoStoreConfig;
 use bson::{Document, doc};
-use eventsource_core::{Aggregate, AggregateProjection, Projection, ProjectionRegistry};
-use mongodb::options::{DatabaseOptions, IndexOptions, ReadConcern, ReadPreference, SelectionCriteria, WriteConcern};
+use eventsource_core::{ErasedProjection, Projection};
+use mongodb::options::{
+    DatabaseOptions, IndexOptions, ReadConcern, ReadPreference, SelectionCriteria, WriteConcern,
+};
 use mongodb::{Client, IndexModel};
-use std::sync::Arc;
 use serde::de::DeserializeOwned;
+use std::sync::Arc;
 
 pub struct MongoStoreBuilder {
     url: String,
     database: String,
     prefix: String,
-    projection_registry: ProjectionRegistry,
+    projections: Vec<Arc<dyn ErasedProjection>>,
 }
 
 impl MongoStoreBuilder {
@@ -21,7 +23,7 @@ impl MongoStoreBuilder {
             url: url.into(),
             prefix: String::from(""),
             database: String::from("eventstore"),
-            projection_registry: ProjectionRegistry::default(),
+            projections: Vec::new(),
         }
     }
 
@@ -35,11 +37,8 @@ impl MongoStoreBuilder {
         self
     }
 
-    pub fn with_projection(
-        mut self,
-        projection: impl Projection + DeserializeOwned + 'static,
-    ) -> Self {
-        self.projection_registry.add_projection(projection);
+    pub fn with_projection(mut self, projection: impl Projection + DeserializeOwned) -> Self {
+        self.projections.push(Arc::new(projection));
         self
     }
 
@@ -84,13 +83,13 @@ impl MongoStoreBuilder {
             .upsert(true)
             .await?;
 
-        for projection in self.projection_registry.projections() {
+        for projection in self.projections.iter() {
             db.create_collection(projection.name()).await?;
         }
 
         Ok(MongoStore {
             db,
-            projection_registry: self.projection_registry.clone(),
+            projections: self.projections.clone(),
             config: store_config,
         })
     }

@@ -1,24 +1,25 @@
 mod error;
 mod order;
-mod order_aggregate;
-mod order_projections;
 
 extern crate core;
 
-use crate::order::{Order, OrderItem, SupplierType};
-use crate::order_aggregate::{OrderAggregate, OrderBehavior};
+use crate::order::{
+    Order, OrderAggregate, OrderBehavior, OrderItem, OrderProjection, OrderSummaryProjection,
+    SupplierType,
+};
 use anyhow::Result;
 use axum::extract::{Path, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
-use eventsource_core::{ExpectedVersion, Repository};
-use eventsource_mongostore::{MongoStore, MongoStoreBuilder};
+use eventsource_core::{ExpectedVersion, ProjectionsDaemon, Repository};
+use eventsource_mongostore::{MongoStore, MongoStoreBuilder, MongodbProjectionRunnerContext};
 use serde::Deserialize;
 use serde_json::json;
 use std::sync::Arc;
-use crate::order_projections::OrderSummaryProjection;
+use std::time::Duration;
+use tokio_util::sync::CancellationToken;
 
 #[derive(Clone)]
 pub struct AppState {
@@ -144,7 +145,7 @@ async fn receive_payment(
     };
 
     let expected_version = ExpectedVersion::Exact(aggregate.version());
-    
+
     aggregate
         .receive_payment(payload.amount)
         .map_err(|err| (StatusCode::UNPROCESSABLE_ENTITY, err.to_string()).into_response())?;
@@ -165,12 +166,12 @@ async fn main() -> Result<()> {
     let store = MongoStoreBuilder::new("mongodb://eventstore_app:skjasfjsagfjags@localhost:27017/eventstore?authSource=eventstore&replicaSet=rs0")
         .with_prefix("rxconnect_")
         .with_database("eventstore")
-        .with_projection(OrderSummaryProjection)
+        .with_projection(OrderProjection)
         .build()
         .await?;
 
     let app_state = AppState {
-        repository: Arc::new(Repository::new(store)),
+        repository: Arc::new(Repository::new(store.clone())),
     };
 
     let order_router = Router::new()
@@ -183,7 +184,16 @@ async fn main() -> Result<()> {
         .nest("/api/orders", order_router)
         .with_state(Arc::new(app_state));
 
+    let daemon_handler =
+        ProjectionsDaemon::new(MongodbProjectionRunnerContext::new(Arc::new(store)))
+            .with_projection(OrderSummaryProjection)
+            .run(CancellationToken::new())
+            .await;
+
     let listener = tokio::net::TcpListener::bind("0.0.0.0:3000").await?;
     axum::serve(listener, app).await?;
+    daemon_handler
+        .shutdown_with_timeout(Duration::from_secs(5))
+        .await;
     Ok(())
 }

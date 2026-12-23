@@ -1,8 +1,10 @@
+use crate::ErasedProjection;
 use crate::error::Error;
-use crate::event::{StoredEvent, Event};
+use crate::event::{Event, StoredEvent};
 use anyhow::Result;
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
+use std::sync::Arc;
 
 #[derive(Serialize, Deserialize, Debug, Copy, Clone, PartialEq, Eq)]
 pub enum ExpectedVersion {
@@ -23,8 +25,13 @@ impl ExpectedVersion {
     }
 }
 
+pub struct ReadOptions {
+    pub category: Option<String>,
+    pub event_types: Option<Vec<String>>,
+}
+
 #[async_trait]
-pub trait EventStore : Send + Sync {
+pub trait EventStore: Send + Sync {
     async fn read_stream(
         &self,
         stream_id: &str,
@@ -36,6 +43,7 @@ pub trait EventStore : Send + Sync {
         &self,
         after_version: i64,
         limit: i64,
+        read_options: Option<ReadOptions>,
     ) -> Result<Vec<StoredEvent>, Error>;
 
     async fn head_position(&self) -> Result<i64, Error>;
@@ -49,4 +57,6 @@ pub trait EventStore : Send + Sync {
         expected: ExpectedVersion,
         events: Vec<Event>,
     ) -> Result<(), Error>;
+
+    async fn projections(&self) -> &[Arc<dyn ErasedProjection>];
 }

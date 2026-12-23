@@ -3,15 +3,17 @@ use anyhow::Result;
 use async_trait::async_trait;
 use bson::{doc, serde_helpers::datetime::FromChrono04DateTime};
 use chrono::{DateTime, Utc};
-use eventsource_core::{Error, Event, EventStore, ExpectedVersion, ProjectionRegistry, StoredEvent};
-use futures::TryStreamExt;
-use mongodb::options::{
-    ReadConcern, ReturnDocument, WriteConcern,
+use eventsource_core::{
+    ErasedProjection, Error, Event, EventStore, ExpectedVersion, ProjectionRunnerState,
+    ProjectionRunnerStatus, ReadOptions, StoredEvent,
 };
+use futures::TryStreamExt;
+use mongodb::options::{ReadConcern, ReturnDocument, WriteConcern};
 use mongodb::{ClientSession, Database};
 use serde::{Deserialize, Serialize};
-use serde_with::serde_as;
 use serde_json::Value;
+use serde_with::serde_as;
+use std::sync::Arc;
 
 #[derive(Clone, Serialize, Deserialize)]
 pub struct Counter {
@@ -27,24 +29,24 @@ pub struct Streams {
     #[serde(rename = "_id")]
     pub id: String,
     pub category: String,
-    #[serde_as(as ="FromChrono04DateTime")]
+    #[serde_as(as = "FromChrono04DateTime")]
     pub created_at: DateTime<Utc>,
-    #[serde_as(as ="FromChrono04DateTime")]
+    #[serde_as(as = "FromChrono04DateTime")]
     pub updated_at: DateTime<Utc>,
     pub version: i64,
 }
 
-#[serde_as]
-#[derive(Clone, Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize, Default)]
 pub struct ProjectionState {
     #[serde(rename = "_id")]
     pub id: String,
-    pub data: Value
+    pub data: Value,
 }
 
+#[derive(Clone)]
 pub struct MongoStore {
     pub(crate) db: Database,
-    pub(crate) projection_registry: ProjectionRegistry,
+    pub(crate) projections: Vec<Arc<dyn ErasedProjection>>,
     pub(crate) config: MongoStoreConfig,
 }
 
@@ -81,11 +83,25 @@ impl EventStore for MongoStore {
         &self,
         after_version: i64,
         limit: i64,
+        read_options: Option<ReadOptions>,
     ) -> Result<Vec<StoredEvent>, Error> {
+        let mut filters = doc! { "_id": { "$gt": after_version } };
+
+        if let Some(read_options) = read_options {
+            if let Some(category) = read_options.category.as_deref() {
+                filters.insert("category", category);
+            }
+            if let Some(event_types) = read_options.event_types.as_deref() {
+                if !event_types.is_empty() {
+                    filters.insert("event_type", doc! { "$in": event_types });
+                }
+            }
+        }
+
         let events = self
             .db
             .collection::<StoredEvent>(&self.config.events)
-            .find(doc! { "_id": { "$gt": after_version } })
+            .find(filters)
             .sort(doc! { "_id": 1 })
             .limit(limit)
             .await
@@ -103,9 +119,7 @@ impl EventStore for MongoStore {
         let counter = self
             .db
             .collection::<Counter>(&self.config.counters)
-            .find_one(
-                doc! { "_id": "events" },
-            )
+            .find_one(doc! { "_id": "events" })
             .await
             .map_err(|e| Error::SessionError(e.to_string()))?;
 
@@ -163,22 +177,29 @@ impl EventStore for MongoStore {
             .await
             .map_err(|e| Error::SessionError(e.to_string()))?;
 
-        match self.append(&mut session, stream_id, category.as_ref(), expected, events).await {
+        match self
+            .append(&mut session, stream_id, category.as_ref(), expected, events)
+            .await
+        {
             Ok(_) => {
                 session
                     .commit_transaction()
                     .await
                     .map_err(|e| Error::SessionError(e.to_string()))?;
                 Ok(())
-            },
+            }
             Err(e) => {
                 session
                     .abort_transaction()
                     .await
                     .map_err(|e| Error::SessionError(e.to_string()))?;
                 Err(e)
-            },
+            }
         }
+    }
+
+    async fn projections(&self) -> &[Arc<dyn ErasedProjection>] {
+        &self.projections
     }
 }
 
@@ -220,7 +241,7 @@ impl MongoStore {
             })?;
 
         let actual = match stream {
-            Some(stream) => stream.version ,
+            Some(stream) => stream.version,
             None => 0,
         };
         if !expected.accept(actual) {
@@ -276,7 +297,8 @@ impl MongoStore {
                 Error::PersistenceStorageError(e.to_string())
             })?;
 
-        self.apply_inline_projection(session, stream_id, stored_events).await?;
+        self.apply_inline_projection(session, stream_id, stored_events, counter.seq)
+            .await?;
 
         Ok(())
     }
@@ -285,10 +307,35 @@ impl MongoStore {
         &self,
         session: &mut ClientSession,
         stream_id: &str,
-        events: Vec<StoredEvent>
+        events: Vec<StoredEvent>,
+        global_position: i64,
     ) -> Result<(), Error> {
+        for projection in self.projections.iter() {
+            let runner_state_collection = self
+                .db
+                .collection::<ProjectionRunnerState>(&self.config.projections);
 
-        for projection in self.projection_registry.inline_projections() {
+            let mut runner_status = bson::serialize_to_bson(&ProjectionRunnerStatus::Running)
+                .map_err(|e| {
+                    tracing::error!("error with persistence store: {:?}", e);
+                    Error::PersistenceStorageError(e.to_string())
+                })?;
+            runner_state_collection
+                .find_one_and_update(
+                    doc! { "_id": projection.name() },
+                    doc! {
+                        "$setOnInsert": { "isLagging": false, "version": 0 },
+                        "$set": { "status": runner_status }
+                    },
+                )
+                .upsert(true)
+                .session(&mut *session)
+                .await
+                .map_err(|e| {
+                    tracing::error!("error with persistence store: {:?}", e);
+                    Error::PersistenceStorageError(e.to_string())
+                })?;
+
             let collection = self.db.collection::<ProjectionState>(projection.name());
 
             let model = collection
@@ -306,11 +353,10 @@ impl MongoStore {
             };
 
             for event in events.clone() {
-                let _ = projection.apply(&mut model, &event)
-                    .map_err(|e| {
-                        tracing::error!("error with persistence store: {:?}", e);
-                        Error::PersistenceStorageError(e.to_string())
-                    })?;
+                projection.apply(&mut model, &event).map_err(|e| {
+                    tracing::error!("error with persistence store: {:?}", e);
+                    Error::PersistenceStorageError(e.to_string())
+                })?;
             }
 
             collection
@@ -318,8 +364,28 @@ impl MongoStore {
                     doc! { "_id": stream_id },
                     ProjectionState {
                         id: stream_id.to_string(),
-                        data: model
-                    }
+                        data: model,
+                    },
+                )
+                .upsert(true)
+                .session(&mut *session)
+                .await
+                .map_err(|e| {
+                    tracing::error!("error with persistence store: {:?}", e);
+                    Error::PersistenceStorageError(e.to_string())
+                })?;
+
+            runner_status =
+                bson::serialize_to_bson(&ProjectionRunnerStatus::Idle).map_err(|e| {
+                    tracing::error!("error with persistence store: {:?}", e);
+                    Error::PersistenceStorageError(e.to_string())
+                })?;
+            runner_state_collection
+                .find_one_and_update(
+                    doc! { "_id": projection.name() },
+                    doc! {
+                        "$set": { "status": runner_status, "version": global_position }
+                    },
                 )
                 .upsert(true)
                 .session(&mut *session)
@@ -333,4 +399,3 @@ impl MongoStore {
         Ok(())
     }
 }
-

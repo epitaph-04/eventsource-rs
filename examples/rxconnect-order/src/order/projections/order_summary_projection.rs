@@ -1,7 +1,7 @@
-use std::fmt::Debug;
+use crate::order::{OrderEvent, OrderStatus};
+use eventsource_core::{Projection, ProjectionType, StoredEvent};
 use serde::{Deserialize, Serialize};
-use eventsource_core::{AggregateProjection, Projection, ProjectionType};
-use crate::order::{Order, OrderEvent, OrderStatus};
+use std::fmt::Debug;
 
 #[derive(Debug, Serialize, Deserialize, Default)]
 pub struct OrderSummary {
@@ -22,13 +22,26 @@ impl Projection for OrderSummaryProjection {
     type Model = OrderSummary;
     type Event = OrderEvent;
 
-    fn name(&self) -> &str { "orderSummary" }
+    fn name(&self) -> &str {
+        "orderSummary"
+    }
 
-    fn projection_type(&self) -> ProjectionType { ProjectionType::Inline }
+    fn key(&self, event: &StoredEvent) -> String {
+        event.stream_id.to_string()
+    }
+
+    fn projection_type(&self) -> ProjectionType {
+        ProjectionType::Inline
+    }
 
     fn apply(&self, model: &mut OrderSummary, event: &OrderEvent) -> anyhow::Result<()> {
         match event {
-            OrderEvent::OrderPlaced { order_number, items, created_by, .. } => {
+            OrderEvent::OrderPlaced {
+                order_number,
+                items,
+                created_by,
+                ..
+            } => {
                 let total_amount = items
                     .iter()
                     .map(|i| match i.packet_quantity {
@@ -48,8 +61,12 @@ impl Projection for OrderSummaryProjection {
             OrderEvent::OrderApproved => model.status = OrderStatus::Approved,
             OrderEvent::OrderRejected { .. } => model.status = OrderStatus::Rejected,
             OrderEvent::ChangeRequested { .. } => model.status = OrderStatus::ChangeRequested,
-            OrderEvent::ChangeRequestApproved { .. } => model.status = OrderStatus::ChangeRequestApproved,
-            OrderEvent::ChangeRequestRejected { .. } => model.status = OrderStatus::ChangeRequestRejected,
+            OrderEvent::ChangeRequestApproved { .. } => {
+                model.status = OrderStatus::ChangeRequestApproved
+            }
+            OrderEvent::ChangeRequestRejected { .. } => {
+                model.status = OrderStatus::ChangeRequestRejected
+            }
             OrderEvent::Invoiced { .. } => model.status = OrderStatus::Invoiced,
             OrderEvent::SentForDelivery { .. } => model.status = OrderStatus::SentForDelivery,
             OrderEvent::ReadyToReceive => model.status = OrderStatus::ReadyToReceive,
@@ -65,5 +82,3 @@ impl Projection for OrderSummaryProjection {
         Ok(())
     }
 }
-
-impl AggregateProjection<Order> for OrderSummaryProjection {}

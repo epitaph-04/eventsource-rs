@@ -32,21 +32,37 @@ where
         }
     }
 
-    pub fn id(&self) -> &str { &self.id }
+    pub fn id(&self) -> &str {
+        &self.id
+    }
 
-    pub fn version(&self) -> i64 { self.version }
+    pub fn version(&self) -> i64 {
+        self.version
+    }
 
-    pub fn uncommitted_events(&self) -> &[A::Event] { &self.uncommitted_events }
+    pub fn uncommitted_events(&self) -> &[A::Event] {
+        &self.uncommitted_events
+    }
 
-    pub fn clear_uncommitted_events(&mut self) { self.uncommitted_events.clear() }
+    pub fn clear_uncommitted_events(&mut self) {
+        self.uncommitted_events.clear()
+    }
 
-    pub fn category(&self) -> &str { self.aggregate_model.category() }
+    pub fn category(&self) -> &str {
+        self.aggregate_model.category()
+    }
 
-    pub fn event_type(&self) -> &str { self.aggregate_model.event_type() }
+    pub fn event_type(&self) -> &str {
+        self.aggregate_model.event_type()
+    }
 
-    pub fn aggregate_model(&self) -> &A { &self.aggregate_model }
+    pub fn aggregate_model(&self) -> &A {
+        &self.aggregate_model
+    }
 
-    pub fn aggregate_model_mut(&mut self) -> &mut A { &mut self.aggregate_model }
+    pub fn aggregate_model_mut(&mut self) -> &mut A {
+        &mut self.aggregate_model
+    }
 
     pub fn apply(&mut self, event: &A::Event) -> Result<(), A::Error> {
         self.aggregate_model.apply(event)?;
