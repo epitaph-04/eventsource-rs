@@ -13,7 +13,7 @@ pub trait Aggregate {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct EventAggregate<A: Aggregate + Default + Clone> {
     id: String,
-    version: u64,
+    version: i64,
     #[serde(skip)]
     uncommitted_events: Vec<A::Event>,
     aggregate_model: A,
@@ -36,7 +36,7 @@ where
         &self.id
     }
 
-    pub fn version(&self) -> u64 {
+    pub fn version(&self) -> i64 {
         self.version
     }
 

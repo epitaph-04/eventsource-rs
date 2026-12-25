@@ -1,62 +1,52 @@
 use crate::MongoStore;
-use crate::mongodb_store::ProjectionState;
+use crate::store::ProjectionState;
 use anyhow::Result;
 use async_trait::async_trait;
 use bson::{doc, serialize_to_bson};
 use eventsource_core::{EventStore, ProjectionRunnerContext, ProjectionRunnerState, ProjectionRunnerStatus, ProjectionType, ReadOptions, StoredEvent};
 use futures::TryStreamExt;
-use mongodb::ClientSession;
 use mongodb::options::ReturnDocument;
 use serde_json::Value;
 use std::collections::HashMap;
 use std::sync::Arc;
-use tokio::sync::Mutex;
+use crate::tx::MongoTx;
 
 pub struct MongodbProjectionRunnerContext {
     store: Arc<MongoStore>,
-    session: Mutex<Option<ClientSession>>,
+}
+
+impl MongodbProjectionRunnerContext {
+    pub fn new(store: Arc<MongoStore>) -> Self {
+        Self { store }
+    }
 }
 
 #[async_trait]
 impl ProjectionRunnerContext for MongodbProjectionRunnerContext {
-    async fn begin_tx(&self) -> Result<()> {
-        let mut guard = self.session.lock().await;
-        if guard.is_some() {
-            anyhow::bail!("transaction already active on projection context");
-        }
+    type Tx = MongoTx;
+
+    async fn begin_tx(&self) -> Result<MongoTx> {
         let mut session = self.store.db.client().start_session().await?;
         session.start_transaction().await?;
-        *guard = Some(session);
-        Ok(())
+        Ok(MongoTx::new(session))
     }
 
-    async fn rollback_tx(&self) -> Result<()> {
-        let mut guard = self.session.lock().await;
-        if let Some(mut session) = guard.take() {
-            session.abort_transaction().await?;
-        }
-        Ok(())
-    }
-
-    async fn commit_tx(&self) -> Result<()> {
-        let mut guard = self.session.lock().await;
-        let mut session = guard
-            .take()
-            .ok_or_else(|| anyhow::anyhow!("no active transaction to commit"))?;
-        session.commit_transaction().await?;
-        Ok(())
-    }
-
-    async fn find(&self, keys: &[&str], collection: &str) -> Result<HashMap<String, Value>> {
+    async fn find(&self, tx: &mut MongoTx, keys: &[&str], collection: &str) -> Result<HashMap<String, Value>> {
         if keys.is_empty() {
             return Ok(HashMap::new());
         }
+        let session = tx.get_session();
         let collection = self.store.db.collection::<ProjectionState>(collection);
-        let cursor = collection.find(doc! { "_id": { "$in": keys } }).await?;
+        let mut cursor = collection
+            .find(doc! { "_id": { "$in": keys } })
+            .session(&mut *session)
+            .await?;
 
-        let mut map: HashMap<String, Value> = cursor
+        let states = cursor
+            .stream(&mut *session)
             .try_collect::<Vec<ProjectionState>>()
-            .await?
+            .await?;
+        let mut map: HashMap<String, Value> = states
             .into_iter()
             .map(|state| (state.id, state.data))
             .collect();
@@ -70,13 +60,9 @@ impl ProjectionRunnerContext for MongodbProjectionRunnerContext {
         Ok(map)
     }
 
-    async fn save(&self, model_per_key: HashMap<String, Value>, collection: &str) -> Result<()> {
+    async fn save(&self, tx: &mut MongoTx, model_per_key: HashMap<String, Value>, collection: &str) -> Result<()> {
         let collection = self.store.db.collection::<ProjectionState>(collection);
-
-        let mut guard = self.session.lock().await;
-        let session = guard
-            .as_mut()
-            .ok_or_else(|| anyhow::anyhow!("no active transaction exist"))?;
+        let session = tx.get_session();
 
         for (key, model) in model_per_key {
             collection
@@ -93,9 +79,10 @@ impl ProjectionRunnerContext for MongodbProjectionRunnerContext {
 
     async fn update_runner_state(
         &self,
+        tx: &mut MongoTx,
         id: &str,
         status: ProjectionRunnerStatus,
-        global_position: Option<u64>,
+        global_position: Option<i64>,
         projection_type: ProjectionType,
     ) -> Result<ProjectionRunnerState> {
         let collection = self
@@ -103,28 +90,25 @@ impl ProjectionRunnerContext for MongodbProjectionRunnerContext {
             .db
             .collection::<ProjectionRunnerState>(&self.store.config.projections);
 
-        let mut guard = self.session.lock().await;
-        let session = guard
-            .as_mut()
-            .ok_or_else(|| anyhow::anyhow!("no active transaction exist"))?;
-
         let mut set_doc = doc! {"status": serialize_to_bson(&status)?};
         if let Some(pos) = global_position {
-            set_doc.insert("position", pos as i64);
+            set_doc.insert("position", pos);
         }
 
         let mut set_on_insert_doc = doc! {"projectionType": serialize_to_bson(&projection_type)?};
         if global_position.is_none() {
-            set_on_insert_doc.insert("position",0_i64 );
+            set_on_insert_doc.insert("position", 0_i64);
         }
 
         let mut update = doc! { "$set": set_doc };
         update.insert("$setOnInsert", set_on_insert_doc);
 
+        let session = tx.get_session();
+
         let runner_state = collection
             .find_one_and_update(doc! { "_id": id }, update)
             .upsert(true)
-            .session(session)
+            .session(&mut *session)
             .return_document(ReturnDocument::After)
             .await?;
 
@@ -132,11 +116,11 @@ impl ProjectionRunnerContext for MongodbProjectionRunnerContext {
             id: id.to_string(),
             projection_type: ProjectionType::default(),
             status,
-            position: 0_u64
+            position: 0_i64,
         }))
     }
 
-    async fn get_events(&self, from: u64) -> Result<Vec<StoredEvent>> {
+    async fn get_events(&self, from: i64) -> Result<Vec<StoredEvent>> {
         let events = self
             .store
             .read_all(
@@ -151,16 +135,17 @@ impl ProjectionRunnerContext for MongodbProjectionRunnerContext {
         Ok(events)
     }
 
-    async fn get_head_position(&self) -> Result<u64> {
+    async fn get_head_position(&self) -> Result<i64> {
         let position = self.store.head_position().await?;
         Ok(position)
     }
 
     async fn projection_state(&self, key: &str) -> Result<ProjectionRunnerState> {
-        let collection = self.store.db.collection::<ProjectionRunnerState>(&self.store.config.projections);
-        let state = collection
-            .find_one(doc! { "_id": key })
-            .await?;
+        let collection = self
+            .store
+            .db
+            .collection::<ProjectionRunnerState>(&self.store.config.projections);
+        let state = collection.find_one(doc! { "_id": key }).await?;
 
         match state {
             Some(state) => Ok(state),
@@ -169,25 +154,37 @@ impl ProjectionRunnerContext for MongodbProjectionRunnerContext {
                 projection_type: ProjectionType::default(),
                 status: ProjectionRunnerStatus::Running,
                 position: 0,
-            })
+            }),
         }
     }
 
     async fn projection_states(&self) -> Result<Vec<ProjectionRunnerState>> {
-        let collection = self.store.db.collection::<ProjectionRunnerState>(&self.store.config.projections);
-        let cursor = collection
-            .find(doc! {})
-            .await?;
+        let collection = self
+            .store
+            .db
+            .collection::<ProjectionRunnerState>(&self.store.config.projections);
+        let cursor = collection.find(doc! {}).await?;
         let states: Vec<ProjectionRunnerState> = cursor.try_collect().await?;
         Ok(states)
     }
-}
 
-impl MongodbProjectionRunnerContext {
-    pub fn new(store: Arc<MongoStore>) -> Self {
-        Self {
-            store,
-            session: Mutex::new(None),
-        }
+    async fn reset_projection(&self, tx: &mut MongoTx, name: &str, projection_type: ProjectionType) -> Result<()> {
+        let session = tx.get_session();
+
+        self.store
+            .db
+            .collection::<ProjectionState>(name)
+            .delete_many(doc! {})
+            .session(&mut *session)
+            .await?;
+        self.update_runner_state(
+            tx,
+            name,
+            ProjectionRunnerStatus::Running,
+            Some(0),
+            projection_type,
+        )
+        .await?;
+        Ok(())
     }
 }

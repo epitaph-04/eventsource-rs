@@ -1,4 +1,3 @@
-use crate::Error::InternalError;
 use crate::error::Error;
 use crate::event::Event;
 use crate::{Aggregate, EventAggregate, EventMetadata, EventStore, ExpectedVersion};
@@ -20,6 +19,7 @@ where
 impl<A, S> Repository<A, S>
 where
     A: Aggregate + Default + Clone,
+    A::Error: std::fmt::Debug,
     S: EventStore,
     A::Event: Serialize + DeserializeOwned + Send + Sync + Clone,
 {
@@ -39,11 +39,21 @@ where
 
         let mut aggregate = EventAggregate::<A>::new(id, A::default());
         for event in events {
-            let event: A::Event = serde_json::from_value(event.event)
-                .map_err(|e| Error::InternalError(e.to_string()))?;
+            let stream_version = event.stream_version;
+            let event: A::Event = serde_json::from_value(event.event).map_err(|source| {
+                Error::EventDeserialization {
+                    stream_id: id.to_string(),
+                    stream_version,
+                    source,
+                }
+            })?;
             aggregate
                 .apply(&event)
-                .map_err(|_| InternalError("failed to apply".to_string()))?;
+                .map_err(|error| Error::AggregateApplication {
+                    stream_id: id.to_string(),
+                    stream_version,
+                    message: format!("{error:?}"),
+                })?;
         }
         aggregate.clear_uncommitted_events();
 
@@ -59,10 +69,9 @@ where
             .uncommitted_events()
             .iter()
             .map(|e| {
-                let event =
-                    serde_json::to_value(e).map_err(|err| InternalError(err.to_string()))?;
+                let event = serde_json::to_value(e)?;
 
-                Ok(Event {
+                Ok::<Event, Error>(Event {
                     event_id: Uuid::new_v4().to_string(),
                     event_type: agg.event_type().to_string(),
                     category: agg.category().to_string(),
@@ -73,8 +82,7 @@ where
                     },
                 })
             })
-            .collect::<Result<Vec<Event>>>()
-            .map_err(|e| InternalError(e.to_string()))?;
+            .collect::<Result<Vec<Event>, Error>>()?;
 
         self.event_store
             .append_stream(agg.id(), agg.category(), version, events)

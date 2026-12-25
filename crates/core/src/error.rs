@@ -10,12 +10,31 @@ pub enum Error {
     Concurrency {
         stream_id: String,
         expected: ExpectedVersion,
-        actual: u64,
+        actual: i64,
     },
     #[error("event id {0} was already appended")]
     DuplicateEvent(Uuid),
     #[error("projection '{name}' failed: {source}")]
     Projection { name: String, source: Box<Error> },
+    #[error(
+        "failed to deserialize event on stream '{stream_id}' at version {stream_version}: {source}"
+    )]
+    EventDeserialization {
+        stream_id: String,
+        stream_version: i64,
+        #[source]
+        source: serde_json::Error,
+    },
+    #[error("aggregate '{stream_id}' failed to apply event at version {stream_version}: {message}")]
+    AggregateApplication {
+        stream_id: String,
+        stream_version: i64,
+        message: String,
+    },
+    #[error("failed to serialize event: {0}")]
+    EventSerialization(#[from] serde_json::Error),
+    #[error("event aggregate '{stream_id}' is invalid: {message}")]
+    AggregateState { stream_id: String, message: String },
     /// Failure raised by application code in a projection, aggregate or handler.
     #[error("{0}")]
     Handler(String),
@@ -23,10 +42,24 @@ pub enum Error {
     Invalid(String),
     #[error("not found: {0}")]
     NotFound(String),
-    #[error("Something wrong: {0}")]
+    #[error("internal error: {0}")]
     InternalError(String),
-    #[error("{0}")]
+    #[error("database session error: {0}")]
     SessionError(String),
     #[error("persistence storage error: {0}")]
     PersistenceStorageError(String),
+    #[error("DB {operation} failed: {message}")]
+    StorageOperation {
+        operation: &'static str,
+        message: String,
+    },
+    #[error("DB transaction {operation} failed: {message}")]
+    TransactionOperation {
+        operation: &'static str,
+        message: String,
+    },
+    #[error("invalid projection operation: {0}")]
+    ProjectionOperation(String),
+    #[error("event stream '{0}' was not found")]
+    StreamNotFound(String),
 }

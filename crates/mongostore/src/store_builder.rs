@@ -1,6 +1,7 @@
 use crate::MongoStore;
-use crate::mongodb_store::Counter;
-use crate::mongodb_store_config::MongoStoreConfig;
+use crate::store::Counter;
+use crate::store_config::MongoStoreConfig;
+use anyhow::Context;
 use bson::{Document, doc};
 use eventsource_core::{ErasedProjection, Projection};
 use mongodb::options::{
@@ -37,7 +38,7 @@ impl MongoStoreBuilder {
         self
     }
 
-    pub fn with_projection(mut self, projection: impl Projection + DeserializeOwned) -> Self {
+    pub fn with_inline_projection(mut self, projection: impl Projection + DeserializeOwned) -> Self {
         self.projections.push(Arc::new(projection));
         self
     }
@@ -55,10 +56,14 @@ impl MongoStoreBuilder {
             .await?
             .database_with_options(&self.database, options);
 
-        db.create_collection(&store_config.events).await?;
-        db.create_collection(&store_config.projections).await?;
-        db.create_collection(&store_config.streams).await?;
-        db.create_collection(&store_config.counters).await?;
+        for collection in [
+            store_config.events.as_str(),
+            store_config.projections.as_str(),
+            store_config.streams.as_str(),
+            store_config.counters.as_str(),
+        ] {
+            ensure_collection(&db, collection).await?;
+        }
 
         let events = db.collection::<Document>(&store_config.events);
         for keys in [
@@ -84,7 +89,7 @@ impl MongoStoreBuilder {
             .await?;
 
         for projection in self.projections.iter() {
-            db.create_collection(projection.name()).await?;
+            ensure_collection(&db, projection.name()).await?;
         }
 
         Ok(MongoStore {
@@ -93,4 +98,17 @@ impl MongoStoreBuilder {
             config: store_config,
         })
     }
+}
+
+async fn ensure_collection(db: &mongodb::Database, name: &str) -> anyhow::Result<()> {
+    let existing = db
+        .list_collection_names()
+        .await
+        .with_context(|| format!("failed to list collections before creating '{name}'"))?;
+    if !existing.iter().any(|collection| collection == name) {
+        db.create_collection(name)
+            .await
+            .with_context(|| format!("failed to create MongoDB collection '{name}'"))?;
+    }
+    Ok(())
 }
