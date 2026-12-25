@@ -1,10 +1,14 @@
-use crate::{ErasedProjection, Projection, StoredEvent};
+use crate::{ErasedProjection, Projection, ProjectionType, StoredEvent};
 use anyhow::Result;
 use async_trait::async_trait;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::{HashMap, HashSet};
+use std::{
+    fmt,
+    fmt::{Display, Formatter }
+};
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::task::JoinHandle;
@@ -12,21 +16,30 @@ use tokio::time;
 use tokio::time::MissedTickBehavior;
 use tokio_util::sync::CancellationToken;
 
-#[derive(Serialize, Deserialize, Debug, Default, Clone)]
+#[derive(Serialize, Deserialize, Debug, Default, Clone, PartialEq, Eq)]
 pub enum ProjectionRunnerStatus {
     #[default]
-    Idle,
     Running,
+    Failed { reason: String }
 }
 
-#[derive(Serialize, Deserialize, Debug, Default, Clone)]
+impl Display for ProjectionRunnerStatus {
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Running => write!(f, "Running"),
+            Self::Failed { .. } => write!(f, "Failed"),
+        }
+    }
+}
+
+#[derive(Debug, Serialize, Deserialize, Default, Clone)]
 pub struct ProjectionRunnerState {
-    pub status: ProjectionRunnerStatus,
-    #[serde(rename = "isLagging")]
-    pub is_lagging: bool,
-    pub version: i64,
     #[serde(rename = "_id")]
-    pub name: String,
+    pub id: String,
+    #[serde(rename = "projectionType")]
+    pub projection_type: ProjectionType,
+    pub status: ProjectionRunnerStatus,
+    pub position: u64,
 }
 
 #[async_trait]
@@ -38,13 +51,15 @@ pub trait ProjectionRunnerContext: Send + Sync {
     async fn save(&self, model_per_key: HashMap<String, Value>, collection: &str) -> Result<()>;
     async fn update_runner_state(
         &self,
-        name: &str,
+        id: &str,
         status: ProjectionRunnerStatus,
-        is_lagging: bool,
-        global_position: Option<i64>,
+        global_position: Option<u64>,
+        projection_type: ProjectionType,
     ) -> Result<ProjectionRunnerState>;
-    async fn get_events(&self, from: i64) -> Result<Vec<StoredEvent>>;
-    async fn get_head_position(&self) -> Result<i64>;
+    async fn get_events(&self, from: u64) -> Result<Vec<StoredEvent>>;
+    async fn get_head_position(&self) -> Result<u64>;
+    async fn projection_state(&self, key: &str) -> Result<ProjectionRunnerState>;
+    async fn projection_states(&self) -> Result<Vec<ProjectionRunnerState>>;
 }
 
 struct ProjectionRunner {
@@ -74,24 +89,24 @@ impl ProjectionRunner {
 
     async fn run_tick(&self) -> Result<()> {
         let name = self.projection.name();
-
+        let projection_type = self.projection.projection_type();
         let head_position = self.context.get_head_position().await?;
+        let state = self
+            .context
+            .projection_state(name)
+            .await?;
+
         self.context.begin_tx().await?;
 
         let tick_result: Result<()> = async {
-            let state = self
-                .context
-                .update_runner_state(name, ProjectionRunnerStatus::Running, true, None)
-                .await?;
-
-            let events = self.context.get_events(state.version).await?;
+            let events = self.context.get_events(state.position).await?;
             if events.is_empty() {
                 self.context
                     .update_runner_state(
                         name,
-                        ProjectionRunnerStatus::Idle,
-                        false,
+                        ProjectionRunnerStatus::Running,
                         Some(head_position),
+                        projection_type
                     )
                     .await?;
                 return Ok(());
@@ -118,9 +133,9 @@ impl ProjectionRunner {
             self.context
                 .update_runner_state(
                     name,
-                    ProjectionRunnerStatus::Idle,
-                    false,
+                    ProjectionRunnerStatus::Running,
                     Some(head_position),
+                    projection_type
                 )
                 .await?;
 
@@ -141,8 +156,13 @@ impl ProjectionRunner {
             }
         }
     }
+
+    pub async fn rebuild(&self) -> Result<()> {
+        Ok(())
+    }
 }
 
+#[derive(Clone)]
 pub struct ProjectionsDaemon {
     projection_runners: Vec<Arc<ProjectionRunner>>,
     ctx: Arc<dyn ProjectionRunnerContext>,
@@ -154,6 +174,14 @@ impl ProjectionsDaemon {
             ctx: Arc::new(ctx),
             projection_runners: Vec::new(),
         }
+    }
+
+    pub async fn head(&self) -> Result<u64> {
+        self.ctx.get_head_position().await
+    }
+
+    pub async fn projection_status(&self) -> Result<Vec<ProjectionRunnerState>> {
+        self.ctx.projection_states().await
     }
 
     pub fn with_projection(

@@ -31,7 +31,7 @@ impl Projection for OrderSummaryProjection {
     }
 
     fn projection_type(&self) -> ProjectionType {
-        ProjectionType::Inline
+        ProjectionType::Asynchronous
     }
 
     fn apply(&self, model: &mut OrderSummary, event: &OrderEvent) -> anyhow::Result<()> {

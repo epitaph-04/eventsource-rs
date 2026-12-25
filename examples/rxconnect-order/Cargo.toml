@@ -7,6 +7,7 @@ publish = false
 [dependencies]
 eventsource-core.workspace = true
 eventsource-mongostore.workspace = true
+eventsource-dashboard.workspace = true
 chrono = { version = "0.4.46", features = ["serde"] }
 serde = { version = "1.0.230", features = ["derive"] }
 thiserror = "2"
@@ -16,3 +17,5 @@ tokio-util = "0.7.20"
 axum = "0.8.9"
 serde_json = "1.0.157"
 tracing-subscriber = { version = "0.3.24", features = ["env-filter"] }
+log = "0.4.35"
+tracing = "0.1.45"

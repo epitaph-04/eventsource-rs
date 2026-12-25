@@ -20,11 +20,11 @@ pub struct Event {
 #[derive(Serialize, Deserialize, Debug, Clone)]
 pub struct StoredEvent {
     #[serde(rename = "_id")]
-    pub global_sequence: i64,
+    pub global_sequence: u64,
     pub event_id: String,
     pub stream_id: String,
     pub category: String,
-    pub stream_version: i64,
+    pub stream_version: u64,
     pub event_type: String,
     pub event: Value,
     pub metadata: EventMetadata,

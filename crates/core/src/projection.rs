@@ -1,13 +1,27 @@
+use std::fmt;
+use std::fmt::{Display, Formatter};
 use crate::{Error, StoredEvent};
 use anyhow::Result;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde::de::DeserializeOwned;
 use serde_json::Value;
 
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub enum ProjectionType {
+    #[default]
     Inline,
     Live,
     Asynchronous,
+}
+
+impl Display for ProjectionType {
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Inline => write!(f, "Inline"),
+            Self::Live => write!(f, "Live"),
+            Self::Asynchronous => write!(f, "Asynchronous"),
+        }
+    }
 }
 
 pub trait Projection: Send + Sync + 'static {

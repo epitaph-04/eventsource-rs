@@ -15,6 +15,7 @@ use axum::routing::{get, post};
 use axum::{Json, Router};
 use eventsource_core::{ExpectedVersion, ProjectionsDaemon, Repository};
 use eventsource_mongostore::{MongoStore, MongoStoreBuilder, MongodbProjectionRunnerContext};
+use eventsource_dashboard::router;
 use serde::Deserialize;
 use serde_json::json;
 use std::sync::Arc;
@@ -65,12 +66,18 @@ async fn create_order(
         payload.created_by,
         payload.items,
     )
-    .map_err(|err| (StatusCode::UNPROCESSABLE_ENTITY, err.to_string()).into_response())?;
+    .map_err(|err| {
+        tracing::error!("error: {:?}", err);
+        (StatusCode::UNPROCESSABLE_ENTITY, err.to_string()).into_response()
+    })?;
     let _ = state
         .repository
         .save(&mut aggregate, ExpectedVersion::NoStream)
         .await
-        .map_err(|err| (StatusCode::UNPROCESSABLE_ENTITY, err.to_string()).into_response());
+        .map_err(|err| {
+            tracing::error!("error: {:?}", err);
+            (StatusCode::UNPROCESSABLE_ENTITY, err.to_string()).into_response()
+        });
     Ok(StatusCode::CREATED.into_response())
 }
 
@@ -82,9 +89,13 @@ async fn get_order(
         .repository
         .load(&id)
         .await
-        .map_err(|err| (StatusCode::UNPROCESSABLE_ENTITY, err.to_string()).into_response())?;
+        .map_err(|err| {
+            tracing::error!("error: {:?}", err);
+            (StatusCode::UNPROCESSABLE_ENTITY, err.to_string()).into_response()
+        })?;
 
     let Some(aggregate) = aggregate_order else {
+        tracing::error!("order {id} not found");
         return Err((StatusCode::NOT_FOUND, format!("order {id} not found")).into_response());
     };
 
@@ -108,9 +119,13 @@ async fn request_payment(
         .repository
         .load(&id)
         .await
-        .map_err(|err| (StatusCode::UNPROCESSABLE_ENTITY, err.to_string()).into_response())?;
+        .map_err(|err| {
+            tracing::error!("error: {:?}", err);
+            (StatusCode::UNPROCESSABLE_ENTITY, err.to_string()).into_response()
+        })?;
 
     let Some(mut aggregate) = aggregate_order else {
+        tracing::error!("order {id} not found");
         return Err((StatusCode::NOT_FOUND, format!("order {id} not found")).into_response());
     };
 
@@ -118,13 +133,19 @@ async fn request_payment(
 
     aggregate
         .request_payment(payload.amount, payload.requested_by)
-        .map_err(|err| (StatusCode::UNPROCESSABLE_ENTITY, err.to_string()).into_response())?;
+        .map_err(|err| {
+            tracing::error!("error: {:?}", err);
+            (StatusCode::UNPROCESSABLE_ENTITY, err.to_string()).into_response()
+        })?;
 
     let _ = state
         .repository
         .save(&mut aggregate, expected_version)
         .await
-        .map_err(|err| (StatusCode::UNPROCESSABLE_ENTITY, err.to_string()).into_response());
+        .map_err(|err| {
+            tracing::error!("error: {:?}", err);
+            (StatusCode::UNPROCESSABLE_ENTITY, err.to_string()).into_response()
+        });
 
     Ok(StatusCode::OK.into_response())
 }
@@ -138,9 +159,13 @@ async fn receive_payment(
         .repository
         .load(&id)
         .await
-        .map_err(|err| (StatusCode::UNPROCESSABLE_ENTITY, err.to_string()).into_response())?;
+        .map_err(|err| {
+            tracing::error!("error: {:?}", err);
+            (StatusCode::UNPROCESSABLE_ENTITY, err.to_string()).into_response()
+        })?;
 
     let Some(mut aggregate) = aggregate_order else {
+        tracing::error!("order {id} not found");
         return Err((StatusCode::NOT_FOUND, format!("order {id} not found")).into_response());
     };
 
@@ -148,13 +173,19 @@ async fn receive_payment(
 
     aggregate
         .receive_payment(payload.amount)
-        .map_err(|err| (StatusCode::UNPROCESSABLE_ENTITY, err.to_string()).into_response())?;
+        .map_err(|err| {
+            tracing::error!("error: {:?}", err);
+            (StatusCode::UNPROCESSABLE_ENTITY, err.to_string()).into_response()
+        })?;
 
     let _ = state
         .repository
         .save(&mut aggregate, expected_version)
         .await
-        .map_err(|err| (StatusCode::UNPROCESSABLE_ENTITY, err.to_string()).into_response());
+        .map_err(|err| {
+            tracing::error!("error: {:?}", err);
+            (StatusCode::UNPROCESSABLE_ENTITY, err.to_string()).into_response()
+        });
 
     Ok(StatusCode::OK.into_response())
 }
@@ -184,14 +215,15 @@ async fn main() -> Result<()> {
         .nest("/api/orders", order_router)
         .with_state(Arc::new(app_state));
 
-    let daemon_handler =
-        ProjectionsDaemon::new(MongodbProjectionRunnerContext::new(Arc::new(store)))
-            .with_projection(OrderSummaryProjection)
+    let daemon = ProjectionsDaemon::new(MongodbProjectionRunnerContext::new(Arc::new(store)))
+        .with_projection(OrderSummaryProjection);
+
+    let daemon_handler = daemon.clone()
             .run(CancellationToken::new())
             .await;
 
     let listener = tokio::net::TcpListener::bind("0.0.0.0:3000").await?;
-    axum::serve(listener, app).await?;
+    axum::serve(listener, app.merge(router(daemon))).await?;
     daemon_handler
         .shutdown_with_timeout(Duration::from_secs(5))
         .await;

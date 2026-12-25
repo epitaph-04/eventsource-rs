@@ -3,10 +3,7 @@ use crate::mongodb_store::ProjectionState;
 use anyhow::Result;
 use async_trait::async_trait;
 use bson::{doc, serialize_to_bson};
-use eventsource_core::{
-    EventStore, ProjectionRunnerContext, ProjectionRunnerState, ProjectionRunnerStatus,
-    ReadOptions, StoredEvent,
-};
+use eventsource_core::{EventStore, ProjectionRunnerContext, ProjectionRunnerState, ProjectionRunnerStatus, ProjectionType, ReadOptions, StoredEvent};
 use futures::TryStreamExt;
 use mongodb::ClientSession;
 use mongodb::options::ReturnDocument;
@@ -96,10 +93,10 @@ impl ProjectionRunnerContext for MongodbProjectionRunnerContext {
 
     async fn update_runner_state(
         &self,
-        name: &str,
+        id: &str,
         status: ProjectionRunnerStatus,
-        is_lagging: bool,
-        global_position: Option<i64>,
+        global_position: Option<u64>,
+        projection_type: ProjectionType,
     ) -> Result<ProjectionRunnerState> {
         let collection = self
             .store
@@ -111,31 +108,35 @@ impl ProjectionRunnerContext for MongodbProjectionRunnerContext {
             .as_mut()
             .ok_or_else(|| anyhow::anyhow!("no active transaction exist"))?;
 
-        let mut set_doc = doc! {"status": serialize_to_bson(&status)?, "isLagging": is_lagging };
+        let mut set_doc = doc! {"status": serialize_to_bson(&status)?};
         if let Some(pos) = global_position {
-            set_doc.insert("version", pos);
-        }
-        let mut update = doc! { "$set": set_doc };
-        if global_position.is_none() {
-            update.insert("$setOnInsert", doc! { "version": 0_i64 });
+            set_doc.insert("position", pos as i64);
         }
 
+        let mut set_on_insert_doc = doc! {"projectionType": serialize_to_bson(&projection_type)?};
+        if global_position.is_none() {
+            set_on_insert_doc.insert("position",0_i64 );
+        }
+
+        let mut update = doc! { "$set": set_doc };
+        update.insert("$setOnInsert", set_on_insert_doc);
+
         let runner_state = collection
-            .find_one_and_update(doc! { "_id": name }, update)
+            .find_one_and_update(doc! { "_id": id }, update)
             .upsert(true)
             .session(session)
             .return_document(ReturnDocument::After)
             .await?;
 
         Ok(runner_state.unwrap_or_else(|| ProjectionRunnerState {
+            id: id.to_string(),
+            projection_type: ProjectionType::default(),
             status,
-            is_lagging,
-            version: 0,
-            name: name.to_string(),
+            position: 0_u64
         }))
     }
 
-    async fn get_events(&self, from: i64) -> Result<Vec<StoredEvent>> {
+    async fn get_events(&self, from: u64) -> Result<Vec<StoredEvent>> {
         let events = self
             .store
             .read_all(
@@ -150,9 +151,35 @@ impl ProjectionRunnerContext for MongodbProjectionRunnerContext {
         Ok(events)
     }
 
-    async fn get_head_position(&self) -> Result<i64> {
+    async fn get_head_position(&self) -> Result<u64> {
         let position = self.store.head_position().await?;
         Ok(position)
+    }
+
+    async fn projection_state(&self, key: &str) -> Result<ProjectionRunnerState> {
+        let collection = self.store.db.collection::<ProjectionRunnerState>(&self.store.config.projections);
+        let state = collection
+            .find_one(doc! { "_id": key })
+            .await?;
+
+        match state {
+            Some(state) => Ok(state),
+            None => Ok(ProjectionRunnerState {
+                id: key.to_string(),
+                projection_type: ProjectionType::default(),
+                status: ProjectionRunnerStatus::Running,
+                position: 0,
+            })
+        }
+    }
+
+    async fn projection_states(&self) -> Result<Vec<ProjectionRunnerState>> {
+        let collection = self.store.db.collection::<ProjectionRunnerState>(&self.store.config.projections);
+        let cursor = collection
+            .find(doc! {})
+            .await?;
+        let states: Vec<ProjectionRunnerState> = cursor.try_collect().await?;
+        Ok(states)
     }
 }
 

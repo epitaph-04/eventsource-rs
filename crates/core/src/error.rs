@@ -10,7 +10,7 @@ pub enum Error {
     Concurrency {
         stream_id: String,
         expected: ExpectedVersion,
-        actual: i64,
+        actual: u64,
     },
     #[error("event id {0} was already appended")]
     DuplicateEvent(Uuid),
