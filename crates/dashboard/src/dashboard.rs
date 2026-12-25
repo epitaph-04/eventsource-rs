@@ -1,38 +1,47 @@
-use std::sync::Arc;
+use crate::DashboardError;
 use anyhow::Result;
-
 use async_trait::async_trait;
+use eventsource_core::{Error as CoreError, ProjectionRunnerContext, ProjectionRunnerState, ProjectionRunnerStatus, ProjectionType, ProjectionsDaemon};
+use std::sync::Arc;
 use topcoat::{
     context::{Cx, context},
     router::{
+        Router,
         content::{Css, Form},
-        error::{bad_request, see_other, SeeOther},
+        error::{SeeOther, bad_request, internal_server_error, not_found, see_other},
         href, page, route,
         tower::TowerService,
-        Router,
     },
-    view::{component, view, View, Child},
+    view::{Child, View, component, view},
 };
-use eventsource_core::{ProjectionRunnerState, ProjectionRunnerStatus, ProjectionsDaemon};
 
 pub const MOUNT: &str = "/eventsource";
 
 #[async_trait]
 trait Control: Send + Sync {
-    async fn overview(&self) -> Result<(u64, Vec<ProjectionRunnerState>)>;
-    async fn rebuild(&self, name: &str) -> Result<()>;
+    async fn overview(&self) -> Result<(i64, Vec<ProjectionRunnerState>), DashboardError>;
+    async fn rebuild(&self, name: &str) -> Result<(), DashboardError>;
 }
 
 #[async_trait]
-impl Control for ProjectionsDaemon {
-    async fn overview(&self) -> Result<(u64, Vec<ProjectionRunnerState>)> {
+impl<C: ProjectionRunnerContext> Control for ProjectionsDaemon<C> {
+    async fn overview(&self) -> Result<(i64, Vec<ProjectionRunnerState>), DashboardError> {
         let (head, statuses) = tokio::join!(self.head(), self.projection_status());
         let mut statuses = statuses?;
         statuses.sort_by(|a, b| a.id.cmp(&b.id));
         Ok((head?, statuses))
     }
-    async fn rebuild(&self, _name: &str) -> Result<()> {
-        Ok(())
+    async fn rebuild(&self, name: &str) -> Result<(), DashboardError> {
+        self.rebuild(name).await.map_err(|error| {
+            if matches!(
+                error.downcast_ref::<CoreError>(),
+                Some(CoreError::ProjectionOperation(_))
+            ) {
+                DashboardError::UnknownProjection(name.to_string())
+            } else {
+                DashboardError::Operation(error)
+            }
+        })
     }
 }
 
@@ -40,21 +49,11 @@ type Shared = Arc<dyn Control>;
 
 const STYLE: &str = include_str!("dashboard.css");
 
-/// Small, rarely changing facts about a projection for display.
-fn percent(position: u64, head: u64) -> u64 {
-    (position.min(head) * 100).checked_div(head).unwrap_or(100)
-}
-
-fn ago(updated_at_ms: i64) -> String {
-    let now = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |d| d.as_millis() as i64);
-    let seconds = ((now - updated_at_ms) / 1000).max(0);
-    match seconds {
-        0..=4 => "just now".into(),
-        5..=59 => format!("{seconds}s ago"),
-        60..=3599 => format!("{}m ago", seconds / 60),
-        _ => format!("{}h ago", seconds / 3600),
+fn percent(position: i64, head: i64) -> i64 {
+    if head == 0 {
+        100
+    } else {
+        ((position.min(head) as i128 * 100) / head as i128) as i64
     }
 }
 
@@ -69,7 +68,12 @@ async fn stat(cx: &Cx, label: &str, value: String, tone: &str) -> topcoat::Resul
 }
 
 #[component]
-async fn shell(cx: &Cx, title: &str, refresh: bool, child: Child<'_>) -> topcoat::Result<impl View> {
+async fn shell(
+    cx: &Cx,
+    title: &str,
+    refresh: bool,
+    child: Child<'_>,
+) -> topcoat::Result<impl View> {
     Ok(view! {
         <!DOCTYPE html>
         <html lang="en">
@@ -93,10 +97,15 @@ async fn shell(cx: &Cx, title: &str, refresh: bool, child: Child<'_>) -> topcoat
 async fn index(cx: &Cx) -> topcoat::Result<impl View> {
     let control: &Shared = context(cx);
 
-    let (head, projections) = control
-        .overview()
-        .await
-        .map_err(|e| bad_request(e.to_string()))?;
+    let (head, projections) = control.overview().await.map_err(|error| match error {
+        DashboardError::UnknownProjection(_) => topcoat::Error::from(not_found()),
+        DashboardError::Operation(source) => {
+            tracing::error!(error = %source, "failed to load projection dashboard");
+            topcoat::Error::from(internal_server_error(std::io::Error::other(
+                "failed to load projection dashboard",
+            )))
+        }
+    })?;
     let running = projections
         .iter()
         .filter(|p| p.status == ProjectionRunnerStatus::Running && p.position >= head)
@@ -161,7 +170,9 @@ async fn index(cx: &Cx) -> topcoat::Result<impl View> {
                                         </div>
                                     </td>
                                     <td class="actions">
-                                        <a class="btn" href=(href!(confirm).query(Named { name: p.id.clone() }))>"Rebuild"</a>
+                                        if !matches!(p.projection_type, ProjectionType::Inline) {
+                                            <a class="btn" href=(href!(confirm).query(Named { name: p.id.clone() }))>"Rebuild"</a>
+                                        }
                                     </td>
                                 </tr>
                             }
@@ -173,9 +184,9 @@ async fn index(cx: &Cx) -> topcoat::Result<impl View> {
     })
 }
 
-fn bar_class(status: ProjectionRunnerStatus, position: u64, head: u64) -> &'static str {
+fn bar_class(status: ProjectionRunnerStatus, position: i64, head: i64) -> &'static str {
     match status {
-        ProjectionRunnerStatus::Failed {..} => "bar failed",
+        ProjectionRunnerStatus::Failed { .. } => "bar failed",
         _ if position >= head => "bar done",
         _ => "bar",
     }
@@ -224,14 +235,22 @@ async fn act(cx: &Cx, Form(input): Form<Action>) -> topcoat::Result<SeeOther> {
         "rebuild" => control
             .rebuild(&input.name)
             .await
-            .map_err(|e| bad_request(e.to_string()))?,
+            .map_err(|error| match error {
+                DashboardError::UnknownProjection(_) => topcoat::Error::from(not_found()),
+                DashboardError::Operation(source) => {
+                    tracing::error!(projection = %input.name, error = %source, "failed to rebuild projection");
+                    topcoat::Error::from(internal_server_error(std::io::Error::other(
+                        "failed to rebuild projection",
+                    )))
+                }
+            })?,
         _ => return Err(bad_request("unknown action").into()),
     }
     Ok(see_other(href!(index).resolve(cx)))
 }
 
 /// The dashboard as a Topcoat router, for a Topcoat app.
-pub fn topcoat_router(daemon: ProjectionsDaemon) -> Router {
+pub fn topcoat_router<C: ProjectionRunnerContext>(daemon: ProjectionsDaemon<C>) -> Router {
     let control: Shared = Arc::new(daemon);
     Router::builder()
         .with(control)
@@ -243,7 +262,7 @@ pub fn topcoat_router(daemon: ProjectionsDaemon) -> Router {
 }
 
 /// The dashboard as an axum router: `merge` it into yours. Served at [`MOUNT`].
-pub fn router(daemon: ProjectionsDaemon) -> axum::Router {
+pub fn router<C: ProjectionRunnerContext>(daemon: ProjectionsDaemon<C>) -> axum::Router {
     let service = TowerService::new(topcoat_router(daemon));
     axum::Router::new()
         .route_service(MOUNT, service.clone())

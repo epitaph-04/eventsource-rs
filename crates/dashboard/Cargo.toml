@@ -14,3 +14,4 @@ axum = { version = "0.8.9" }
 anyhow = "1.0.105"
 eventsource-core.workspace = true
 tokio = "1.55.0"
+tracing = "0.1"
