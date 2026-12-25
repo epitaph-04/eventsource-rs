@@ -85,6 +85,8 @@ pub enum PaymentStatus {
 
 #[derive(Clone, Serialize, Deserialize, Debug)]
 pub struct PaymentRecord {
+    #[serde(default, rename = "paymentId")]
+    pub payment_id: String,
     pub amount: f32,
     #[serde(rename = "requestedAt")]
     pub requested_at: DateTime<Utc>,
@@ -177,13 +179,20 @@ pub enum OrderEvent {
         received_at: DateTime<Utc>,
     },
     PaymentRequested {
+        #[serde(default)]
+        payment_id: String,
         amount: f32,
         requested_by: String,
         requested_at: DateTime<Utc>,
     },
     PaymentReceived {
+        #[serde(default)]
+        payment_id: String,
         amount: f32,
         received_at: DateTime<Utc>,
+    },
+    PaymentRejected {
+        payment_id: String,
     },
     Paid,
     Completed,

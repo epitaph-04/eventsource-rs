@@ -1,10 +1,10 @@
-use std::fmt;
-use std::fmt::{Display, Formatter};
 use crate::{Error, StoredEvent};
 use anyhow::Result;
-use serde::{Deserialize, Serialize};
 use serde::de::DeserializeOwned;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use std::fmt;
+use std::fmt::{Display, Formatter};
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub enum ProjectionType {
@@ -59,15 +59,23 @@ impl<P: Projection + DeserializeOwned> ErasedProjection for P {
         let mut projection_data: P::Model = match model {
             Value::Null => P::Model::default(),
             _ => serde_json::from_value(model.clone())
-                .map_err(|e| Error::InternalError(e.to_string()))?,
+                .map_err(|e| Error::InternalError(format!("invalid projection model: {e}")))?,
         };
 
-        let event: P::Event = serde_json::from_value(event.event.clone())
-            .map_err(|e| Error::InternalError(e.to_string()))?;
+        let event: P::Event = serde_json::from_value(event.event.clone()).map_err(|e| {
+            Error::EventDeserialization {
+                stream_id: event.stream_id.clone(),
+                stream_version: event.stream_version,
+                source: e,
+            }
+        })?;
 
-        let _ = Projection::apply(self, &mut projection_data, &event)?;
+        Projection::apply(self, &mut projection_data, &event).map_err(|e| Error::Projection {
+            name: self.name().to_string(),
+            source: Box::new(Error::Handler(e.to_string())),
+        })?;
         *model = serde_json::to_value(projection_data)
-            .map_err(|e| Error::InternalError(e.to_string()))?;
+            .map_err(|e| Error::InternalError(format!("failed to encode projection model: {e}")))?;
 
         Ok(())
     }
