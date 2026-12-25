@@ -1,4 +1,4 @@
-use crate::order::{OrderEvent, OrderStatus};
+use crate::order::{OrderEvent, OrderItem, OrderStatus};
 use eventsource_core::{Projection, ProjectionType, StoredEvent};
 use serde::{Deserialize, Serialize};
 use std::fmt::Debug;
@@ -9,6 +9,12 @@ pub struct OrderSummary {
     pub order_total: f32,
     pub order_discount: f32,
     pub order_items_count: i16,
+    #[serde(default)]
+    pub items: Vec<OrderItem>,
+    #[serde(default)]
+    pub pending_additions: Vec<OrderItem>,
+    #[serde(default)]
+    pub pending_removals: Vec<OrderItem>,
     pub status: OrderStatus,
     pub paid_amount: f32,
     pub due_amount: f32,
@@ -23,7 +29,7 @@ impl Projection for OrderSummaryProjection {
     type Event = OrderEvent;
 
     fn name(&self) -> &str {
-        "orderSummary"
+        "order"
     }
 
     fn key(&self, event: &StoredEvent) -> String {
@@ -42,43 +48,72 @@ impl Projection for OrderSummaryProjection {
                 created_by,
                 ..
             } => {
-                let total_amount = items
-                    .iter()
-                    .map(|i| match i.packet_quantity {
-                        Some(v) => i.price * v as f32,
-                        _ => i.price * i.quantity.map_or(0.0, |q| q as f32),
-                    })
-                    .sum();
                 model.order_number = order_number.to_owned();
                 model.status = OrderStatus::Created;
-                model.order_total = total_amount;
+                model.items = items.clone();
+                model.order_total = total(&model.items);
                 model.order_discount = 0.0;
                 model.order_items_count = items.len() as i16;
                 model.paid_amount = 0.0;
-                model.due_amount = total_amount;
+                model.due_amount = model.order_total;
                 model.created_by = created_by.to_owned();
             }
             OrderEvent::OrderApproved => model.status = OrderStatus::Approved,
             OrderEvent::OrderRejected { .. } => model.status = OrderStatus::Rejected,
-            OrderEvent::ChangeRequested { .. } => model.status = OrderStatus::ChangeRequested,
+            OrderEvent::ChangeRequested {
+                added_items,
+                removed_items,
+                ..
+            } => {
+                model.pending_additions = added_items.clone();
+                model.pending_removals = removed_items.clone();
+                model.status = OrderStatus::ChangeRequested;
+            }
             OrderEvent::ChangeRequestApproved { .. } => {
-                model.status = OrderStatus::ChangeRequestApproved
+                model.status = OrderStatus::ChangeRequestApproved;
+                for item in &model.pending_removals {
+                    if let Some(index) = model
+                        .items
+                        .iter()
+                        .position(|current| current.product_id == item.product_id)
+                    {
+                        model.items.remove(index);
+                    }
+                }
+                model.items.extend(model.pending_additions.drain(..));
+                model.pending_removals.clear();
+                model.order_total = total(&model.items);
+                model.due_amount = (model.order_total - model.paid_amount).max(0.0);
+                model.order_items_count = model.items.len() as i16;
+            }
+            OrderEvent::PaymentReceived { amount, .. } => {
+                model.paid_amount += amount;
+                model.due_amount = (model.due_amount - *amount).max(0.0);
             }
             OrderEvent::ChangeRequestRejected { .. } => {
-                model.status = OrderStatus::ChangeRequestRejected
+                model.pending_additions.clear();
+                model.pending_removals.clear();
+                model.status = OrderStatus::ChangeRequestRejected;
             }
             OrderEvent::Invoiced { .. } => model.status = OrderStatus::Invoiced,
             OrderEvent::SentForDelivery { .. } => model.status = OrderStatus::SentForDelivery,
             OrderEvent::ReadyToReceive => model.status = OrderStatus::ReadyToReceive,
             OrderEvent::Received { .. } => model.status = OrderStatus::Received,
             OrderEvent::PaymentRequested { .. } => model.status = OrderStatus::PaymentDue,
-            OrderEvent::PaymentReceived { amount, .. } => {
-                model.paid_amount += amount;
-                model.due_amount -= amount;
-            }
+            OrderEvent::PaymentRejected { .. } => model.status = OrderStatus::PaymentDue,
             OrderEvent::Paid => model.status = OrderStatus::Paid,
             OrderEvent::Completed => model.status = OrderStatus::Completed,
         }
         Ok(())
     }
+}
+
+fn total(items: &[OrderItem]) -> f32 {
+    items
+        .iter()
+        .map(|item| match item.packet_quantity {
+            Some(quantity) => item.price * quantity as f32,
+            None => item.price * item.quantity.unwrap_or_default() as f32,
+        })
+        .sum()
 }

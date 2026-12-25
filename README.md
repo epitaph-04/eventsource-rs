@@ -20,6 +20,7 @@
 ```text
 crates/
   core/                         Core traits and event-sourcing abstractions
+  dashboard/                    Projection status and rebuild dashboard
   mongostore/                   MongoDB implementation of the event store
 examples/
   rxconnect-order/              Axum order and payment service
@@ -61,9 +62,13 @@ Aggregates are replayed by applying events in stream order. `Repository::load` r
 
 Appending a batch is performed in a MongoDB transaction with snapshot read concern and majority write concern. The adapter checks the expected stream version, increments the global event counter, updates the stream version, and inserts the stored events as one transaction. A batch must contain between 1 and 100 events.
 
+### `eventsource-dashboard`
+
+The dashboard crate provides a Topcoat router and an Axum router at `/eventsource`. It reports projection progress and supports rebuilding registered non-inline projections by deleting the read model and replaying the event log. Mount it only behind appropriate access controls; rebuilding can temporarily leave a read model incomplete.
+
 ### `rxconnect-order` example
 
-The example defines an order aggregate and its event model in `examples/rxconnect-order/src/order.rs` and `order_aggregate.rs`. It demonstrates order placement, order state reconstruction, change-request and delivery event types, and requesting or receiving payments. Its Axum handlers and MongoDB store setup are in `examples/rxconnect-order/src/main.rs`.
+The example defines separate order and payment aggregates and event streams. It demonstrates order placement and approval, change requests, delivery, payment requests and confirmations, asynchronous order/payment read models, and the projection dashboard. HTTP handlers and MongoDB store setup are in `examples/rxconnect-order/src/main.rs`.
 
 ## Build and test
 
@@ -74,11 +79,11 @@ cargo check --workspace
 cargo test --workspace
 ```
 
-The repository currently has no in-tree automated test cases; `cargo test --workspace` still checks and runs the workspace's test targets.
+`cargo test --workspace` runs the focused order and payment aggregate tests alongside each crate's test targets.
 
 ## MongoDB-backed order example
 
-The example listens on `0.0.0.0:3000` and connects to MongoDB at startup. Its connection URI is currently hard-coded in `examples/rxconnect-order/src/main.rs`; the program does not read it from an environment variable or command-line argument. Before running it, provision a MongoDB instance reachable at the configured address, with authentication and the `rs0` replica set expected by that URI. MongoDB replica sets are required for the transactions used by the adapter. Update the URI in `main.rs` if your local MongoDB setup uses different credentials, host, database, or replica-set configuration; do not use example credentials in a deployed service.
+The example listens on `0.0.0.0:3000` and connects to MongoDB at startup. Set `MONGODB_URI` to configure its connection; by default it uses `mongodb://localhost:27017/eventstore?replicaSet=rs0`. MongoDB replica sets are required for the transactions used by the adapter.
 
 The example selects database `eventstore` and uses the `rxconnect_` collection prefix. To start the service after configuring MongoDB:
 
@@ -86,7 +91,7 @@ The example selects database `eventstore` and uses the `rxconnect_` collection p
 cargo run -p rxconnect-order
 ```
 
-The Mongo store builder initializes collections and indexes during startup. As currently implemented, it calls `create_collection` without checking whether the collection already exists, so startup against a database that has already been initialized may fail with a MongoDB namespace-exists error. The initial setup is therefore suitable for a fresh database; make initialization idempotent before relying on repeated restarts against a persistent database.
+The Mongo store builder creates missing collections and initializes indexes/counters, so it can be started again against an initialized database.
 
 ## HTTP API
 
@@ -98,6 +103,16 @@ The example mounts its routes under `/api/orders`:
 | `GET` | `/api/orders/{id}` | Replay and return an order, including its ID and current version. |
 | `POST` | `/api/orders/{id}/payments/request` | Request a payment against an existing order. |
 | `POST` | `/api/orders/{id}/payments/confirm` | Record a received payment against an existing order. |
+| `POST` | `/api/orders/{id}/approve` | Approve an order. |
+| `POST` | `/api/orders/{id}/reject` | Reject an order with a reason. |
+| `POST` | `/api/orders/{id}/change-requests` | Request item additions/removals. |
+| `POST` | `/api/orders/{id}/change-requests/approve` | Approve the pending change request. |
+| `POST` | `/api/orders/{id}/change-requests/reject` | Reject the pending change request. |
+| `POST` | `/api/orders/{id}/delivery` | Mark an order as sent for delivery. |
+| `POST` | `/api/orders/{id}/receive` | Confirm delivery receipt. |
+| `GET` | `/api/payments/{id}` | Read a payment aggregate. |
+| `POST` | `/api/payments/{id}/reject` | Reject a pending payment with a reason. |
+| `GET` | `/eventsource` | View projection progress and rebuild asynchronous projections. |
 
 Example order request:
 
@@ -129,14 +144,14 @@ Example payment request:
 
 Payment confirmation accepts `{"amount": 40.0}`. A successful order creation returns `201 Created`; a successful read returns `200 OK` with `id`, `version`, and `order`; a missing order read returns `404 Not Found`. The provided HTTP request examples are also in `examples/rxconnect-order/request.http`.
 
-The payment handlers load the aggregate, capture its current version, apply a domain event, and save with `ExpectedVersion::Exact(version)` to detect concurrent updates. The create handler saves with `ExpectedVersion::NoStream`.
+Payments use their own stream, keyed by payment ID, and link back to the order. Payment request and receipt handlers update both aggregates with expected-version checks; because these are separate event streams and are not saved in a distributed transaction, retries should use the same order/payment request and payment confirmation is idempotent for an already-recorded matching amount.
 
 ## Implementation notes
 
-- Although the core defines `Projection` and `ProjectionType`, and the Mongo builder accepts projections, the Mongo adapter currently only creates the associated collections during initialization; it does not dispatch appended events to projection implementations.
-- The order HTTP handlers currently discard the `Result` returned by `Repository::save`. A failed persistence operation can therefore be followed by a success response. Treat write responses from this example cautiously until those handlers propagate save errors.
-- The example is a demonstration, not a complete service template: its MongoDB connection string is embedded in source, and the HTTP API has no authentication or authorization layer.
-- There are no in-tree tests at present. Add tests for aggregate transitions, event replay, concurrency conflicts, and persistence behavior when extending the project.
+- The dashboard is unauthenticated in the example. Do not expose its rebuild action publicly.
+- Rebuild is supported for registered asynchronous/live projections; inline projection rebuilds are intentionally not exposed.
+- MongoDB persistence requires transactions, so a standalone MongoDB server is insufficient.
+- In-tree tests cover selected order and payment aggregate transitions. Integration tests still require a replica-set MongoDB instance.
 
 ## License
 

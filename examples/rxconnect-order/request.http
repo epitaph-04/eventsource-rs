@@ -1,9 +1,9 @@
-### Order creation
+### Place an order
 POST http://localhost:3000/api/orders
 Content-Type: application/json
 
 {
-  "orderNumber": "ord-56436545211",
+  "orderNumber": "ord-1001",
   "supplierId": "novatek",
   "supplierType": "Pharmaceutical",
   "customerId": "mokles",
@@ -23,21 +23,65 @@ Content-Type: application/json
 }
 
 ###
-GET http://localhost:3000/api/orders/ord-56436545219
+GET http://localhost:3000/api/orders/ord-1001
 
 ###
-POST localhost:3000/api/orders/ord-56436545211/payments/request
+POST http://localhost:3000/api/orders/ord-1001/approve
+
+###
+POST http://localhost:3000/api/orders/ord-1001/payments/request
 Content-Type: application/json
 
 {
-  "amount": 100,
+  "amount": 40,
   "requestedBy": "kalam"
 }
 
 ###
-POST localhost:3000/api/orders/ord-56436545210/payments/confirm
+GET http://localhost:3000/api/payments/ord-1001%3A3
+
+###
+POST http://localhost:3000/api/orders/ord-1001/payments/confirm
 Content-Type: application/json
 
 {
-  "amount": 100.0
+  "amount": 40.0
 }
+
+###
+GET http://localhost:3000/api/payments/ord-1001%3A3
+
+###
+POST http://localhost:3000/api/payments/ord-1001%3A3/reject
+Content-Type: application/json
+
+{
+  "reason": "Customer requested cancellation"
+}
+
+###
+POST http://localhost:3000/api/orders/ord-1001/change-requests
+Content-Type: application/json
+
+{
+  "requestedBy": "kalam",
+  "addItems": [
+    {
+      "productId": "FR-35",
+      "quantity": 1,
+      "price": 12.0
+    }
+  ],
+  "removeItems": []
+}
+
+###
+POST http://localhost:3000/api/orders/ord-1001/change-requests/approve
+Content-Type: application/json
+
+{
+  "actor": "manager-1"
+}
+
+###
+GET http://localhost:3000/eventsource
